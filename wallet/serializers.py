@@ -17,9 +17,6 @@ class TransferSerializer(serializers.ModelSerializer):
     class Meta:
         model = Transfer
         fields = ["id", "from_account", "to_account", "amount", "created_at"]
-    class Meta:
-        model = Transfer
-        fields = ["id", "from_account", "to_account", "amount", "created_at"]
         read_only_fields = ["id", "created_at"]
         extra_kwargs = {"amount": {"min_value": Decimal("0.01")}}
 
