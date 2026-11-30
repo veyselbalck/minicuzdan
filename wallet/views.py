@@ -1,10 +1,15 @@
+import logging
+
 from django.db import connection, transaction
 from rest_framework import generics
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .metrics import TRANSFERS
 from .models import Account, Transfer
+
+logger = logging.getLogger(__name__)
 from .serializers import AccountSerializer, TransferSerializer
 
 
@@ -24,7 +29,9 @@ def health(request):
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
         return Response({"status": "ok", "db": "ok"})
-    except Exception:
+    except Exception as exc:
+        # Hatayı yutma: arıza anında logda sebebi görelim (kullanıcıya detay verme)
+        logger.warning("health: veritabanina ulasilamiyor: %s", exc)
         return Response({"status": "error", "db": "down"}, status=503)
 
 
@@ -42,6 +49,7 @@ class TransferCreateView(APIView):
             sender, receiver = accounts[from_id], accounts[to_id]
 
             if sender.balance < amount:
+                TRANSFERS.labels("insufficient_funds").inc()
                 return Response({"detail": "Yetersiz bakiye."}, status=400)
 
             sender.balance -= amount
@@ -49,5 +57,7 @@ class TransferCreateView(APIView):
             sender.save(update_fields=["balance"])
             receiver.save(update_fields=["balance"])
             transfer = Transfer.objects.create(from_account=sender, to_account=receiver, amount=amount)
+
+        TRANSFERS.labels("ok").inc()   # transaction commit olduktan sonra say
 
         return Response(TransferSerializer(transfer).data, status=201)

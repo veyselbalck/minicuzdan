@@ -32,6 +32,9 @@ if not SECRET_KEY:
         raise ImproperlyConfigured('DJANGO_SECRET_KEY ayarlanmamış (DEBUG kapalıyken zorunlu)')
 
 ALLOWED_HOSTS = os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
+# Kubernetes: Prometheus pod'a IP'siyle gelir (Host = pod IP). POD_IP, Downward API ile verilir.
+if os.environ.get('POD_IP'):
+    ALLOWED_HOSTS.append(os.environ['POD_IP'])
 
 
 # Application definition
@@ -48,6 +51,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    'wallet.metrics.MetricsMiddleware',  # en dışta: bütün isteğin süresini ölçsün
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',

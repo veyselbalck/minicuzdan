@@ -15,7 +15,8 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/opt/venv/bin:$PATH"
+    PATH="/opt/venv/bin:$PATH" \
+    PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus
 
 # Root olmayan sistem kullanıcısı (sabit UID: Kubernetes'te runAsUser ile eşleşsin).
 # Ev klasörü /home/app: gunicorn oraya kontrol dosyası yazıyor; kod (/app) yine salt okunur.
@@ -33,4 +34,5 @@ USER app
 
 EXPOSE 8000
 
-CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2", "--access-logfile", "-"]
+# bind, worker sayısı ve metrik klasörü hazırlığı gunicorn.conf.py'de
+CMD ["gunicorn", "-c", "gunicorn.conf.py", "config.wsgi:application"]

@@ -81,3 +81,15 @@ class TransferRollbackTests(APITestCase):
         b.refresh_from_db()
         self.assertEqual(a.balance, Decimal("100.00"))
         self.assertEqual(b.balance, Decimal("0.00"))
+
+
+class MetricsTests(APITestCase):
+    def test_metrics_counts_transfers_and_routes(self):
+        a = Account.objects.create(owner="a", balance=Decimal("10.00"))
+        b = Account.objects.create(owner="b", balance=Decimal("0.00"))
+        self.client.post("/transfers", {"from_account": a.id, "to_account": b.id, "amount": "1.00"}, format="json")
+        r = self.client.get("/metrics")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b'minicuzdan_transfers_total{result="ok"}', r.content)
+        # etiket URL kalıbı olmalı, tek tek id değil
+        self.assertIn(b'route="transfers"', r.content)
