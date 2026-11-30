@@ -138,11 +138,5 @@ USE_TZ = True
 STATIC_URL = 'static/'
 
 
-# Email
-# https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
-
-MAILERS = {
-    'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
-    },
-}
+# Email: uygulama e-posta göndermiyor. startproject'in koyduğu console backend'i
+# (sadece geliştirme içindir) kaldırıldı; `check --deploy` bunu hata sayıyordu.
