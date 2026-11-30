@@ -1,0 +1,64 @@
+# Postgres: StatefulSet + kalıcı disk (PVC) + sabit isimli Service.
+# Deployment değil StatefulSet: pod'un kimliği (db-0) ve diski sabit kalır; veritabanı için doğru araç.
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+  namespace: minicuzdan
+spec:
+  clusterIP: None              # "headless": DNS adı doğrudan db-0 pod'una gider
+  selector:
+    app: db
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db
+  namespace: minicuzdan
+spec:
+  serviceName: db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: db
+  template:
+    metadata:
+      labels:
+        app: db
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            # En az yetki: Postgres'e sadece kendi değişkenleri gider (Django'nun anahtarı değil)
+            - name: POSTGRES_DB
+              valueFrom: { configMapKeyRef: { name: minicuzdan-config, key: POSTGRES_DB } }
+            - name: POSTGRES_USER
+              valueFrom: { configMapKeyRef: { name: minicuzdan-config, key: POSTGRES_USER } }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: minicuzdan-secrets, key: POSTGRES_PASSWORD } }
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  # Her pod için kalıcı disk talebi: pod silinse de veri kalır (compose'daki pgdata volume'u)
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

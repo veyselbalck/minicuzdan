@@ -1,0 +1,20 @@
+# Migration: tek seferlik Job (compose'daki ayrı migrate servisinin karşılığı).
+# Uygulama pod'larının açılışına koymadık: 2 replica aynı anda migrate'e girip yarışırdı.
+# Job alanları değiştirilemez; yeni image ile tekrar çalıştırmak için önce: kubectl delete job migrate -n minicuzdan
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  namespace: minicuzdan
+spec:
+  backoffLimit: 4              # DB henüz hazır değilse birkaç kez tekrar dener
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: ghcr.io/veyselbalck/minicuzdan:sha-ffb263e
+          command: ["python", "manage.py", "migrate", "--noinput"]
+          envFrom:
+            - configMapRef: { name: minicuzdan-config }
+            - secretRef: { name: minicuzdan-secrets }

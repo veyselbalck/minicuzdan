@@ -1,0 +1,20 @@
+# Ingress: cluster dışından gelen HTTP'yi host adına göre Service'e yönlendirir
+# (VM'deki nginx reverse proxy'nin karşılığı). minikube'de: minikube addons enable ingress
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: minicuzdan
+  namespace: minicuzdan
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: minicuzdan.k8s.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: app
+                port:
+                  number: 80

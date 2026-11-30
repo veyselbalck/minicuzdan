@@ -1,0 +1,6 @@
+# Namespace: cluster içinde minicuzdan'a ait her şeyi bir "klasörde" toplar.
+# Silmek/listelemek kolaylaşır, başka uygulamalarla isim çakışmaz.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: minicuzdan

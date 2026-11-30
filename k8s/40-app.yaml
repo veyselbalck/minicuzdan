@@ -1,0 +1,76 @@
+# Uygulama: Deployment (2 kopya) + Service (sabit isim ve yük dağıtımı).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: minicuzdan
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: minicuzdan
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1              # güncellemede en fazla 1 fazladan pod
+      maxUnavailable: 0        # hazır pod sayısı hiç 2'nin altına düşmesin (kesintisiz)
+  template:
+    metadata:
+      labels:
+        app: minicuzdan
+    spec:
+      securityContext:
+        runAsNonRoot: true     # image root ile açılmaya çalışırsa Kubernetes reddeder
+        runAsUser: 10001       # Dockerfile'daki app kullanıcısı
+      containers:
+        - name: app
+          # latest değil: hangi commit'in çalıştığı belli, rollback mümkün
+          image: ghcr.io/veyselbalck/minicuzdan:sha-ffb263e
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef: { name: minicuzdan-config }
+            - secretRef: { name: minicuzdan-secrets }
+          env:
+            # Downward API: Kubernetes pod'un kendi IP'sini ortam değişkeni olarak verir.
+            # Prometheus pod'a IP'siyle gelir; Django bu IP'yi ALLOWED_HOSTS'a ekler.
+            - name: POD_IP
+              valueFrom: { fieldRef: { fieldPath: status.podIP } }
+          securityContext:
+            allowPrivilegeEscalation: false
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }   # scheduler bu kadar yer ayırır
+            limits: { cpu: 500m, memory: 256Mi }     # aşarsa CPU kısılır, bellek aşarsa OOMKilled
+          # readiness: "trafik verilebilir mi?" DB'ye ulaşamazsa /health 503 → pod Service'ten çıkarılır
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+              httpHeaders:
+                - name: Host
+                  value: localhost   # yoksa Host = pod IP olur, Django ALLOWED_HOSTS reddeder (400)
+            periodSeconds: 5
+            failureThreshold: 2
+          # liveness: "süreç takıldı mı, yeniden başlatayım mı?" BİLEREK DB'ye bakmıyor:
+          # DB düşünce bütün app pod'larını yeniden başlatmak sorunu çözmez, büyütür.
+          livenessProbe:
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app
+  namespace: minicuzdan
+  labels:
+    app: minicuzdan            # ServiceMonitor bu Service'i bu etiketle bulur
+spec:
+  selector:
+    app: minicuzdan            # bu etiketli ve READY olan pod'lara dağıtır
+  ports:
+    - name: http               # ServiceMonitor portu adıyla seçer
+      port: 80
+      targetPort: 8000

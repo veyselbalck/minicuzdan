@@ -1,0 +1,16 @@
+# ConfigMap: sır OLMAYAN ayarlar (.env'in gizli olmayan yarısı).
+# Sırlar (POSTGRES_PASSWORD, DJANGO_SECRET_KEY) burada DEĞİL; git'e girmeyen bir Secret'ta,
+# kubectl create secret ile oluşturuluyor (README'deki komut).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: minicuzdan-config
+  namespace: minicuzdan
+data:
+  DJANGO_DEBUG: "0"
+  # localhost: kubelet'in probe istekleri Host: localhost ile geliyor (40-app.yaml)
+  DJANGO_ALLOWED_HOSTS: "minicuzdan.k8s.local,localhost"
+  POSTGRES_HOST: "db"          # aşağıdaki db Service'inin adı = cluster içi DNS adı
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: "minicuzdan"
+  POSTGRES_USER: "minicuzdan"
