@@ -25,7 +25,7 @@ spec:
       containers:
         - name: app
           # latest değil: hangi commit'in çalıştığı belli, rollback mümkün
-          image: ghcr.io/veyselbalck/minicuzdan:sha-ffb263e
+          image: ghcr.io/veyselbalck/minicuzdan:sha-bfddd9c
           ports:
             - containerPort: 8000
           envFrom:

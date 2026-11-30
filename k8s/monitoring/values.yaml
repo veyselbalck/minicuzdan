@@ -1,0 +1,26 @@
+# kube-prometheus-stack Helm değerleri (minikube için hafifletilmiş).
+# Kurulum: helm upgrade --install kps prometheus-community/kube-prometheus-stack -n monitoring --create-namespace -f k8s/monitoring/values.yaml
+
+# Alertmanager kapalı (RAM). Alarm kuralları yine Prometheus'ta değerlendirilir,
+# Prometheus arayüzündeki "Alerts" sayfasında firing olarak görünür.
+alertmanager:
+  enabled: false
+
+prometheus:
+  prometheusSpec:
+    retention: 2d
+    # Varsayılan: sadece bu Helm release'inin etiketini taşıyan ServiceMonitor/kuralları okur.
+    # false = bütün namespace'lerdekileri oku (bizimkiler minicuzdan namespace'inde).
+    serviceMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests: { cpu: 100m, memory: 300Mi }
+      limits: { memory: 800Mi }
+
+grafana:
+  # Şifreyi chart rastgele üretir ve Secret'ta tutar (koda yazmıyoruz)
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      searchNamespace: ALL   # minicuzdan namespace'indeki dashboard ConfigMap'ini de bul

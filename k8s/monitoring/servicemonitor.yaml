@@ -1,0 +1,15 @@
+# ServiceMonitor: Prometheus'a "app Service'inin arkasındaki pod'ların /metrics'ini 15 sn'de bir çek" der.
+# Prometheus Operator bunu okuyup Prometheus'un scrape ayarını kendisi üretir.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: minicuzdan
+  namespace: minicuzdan
+spec:
+  selector:
+    matchLabels:
+      app: minicuzdan
+  endpoints:
+    - port: http          # Service'teki port adı
+      path: /metrics
+      interval: 15s

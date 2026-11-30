@@ -1,0 +1,29 @@
+# Alarm kuralları (PrometheusRule). "for": koşul bu kadar süre kesintisiz doğruysa ateşle
+# (tek bir anlık sıçrama yüzünden gece kimse uyandırılmasın).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: minicuzdan
+  namespace: minicuzdan
+spec:
+  groups:
+    - name: minicuzdan
+      rules:
+        - alert: MinicuzdanHazirPodYok
+          # kube-state-metrics'ten: app Deployment'ında trafik alabilen pod sayısı
+          expr: kube_deployment_status_replicas_available{namespace="minicuzdan", deployment="app"} < 1
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "minicuzdan: hazır (Ready) pod kalmadı, servis cevap veremiyor"
+            description: "Readiness probe /health başarısız. İlk bakılacak: veritabanı (db-0) ve app logları."
+        - alert: MinicuzdanYuksek5xx
+          expr: |
+            sum(rate(minicuzdan_http_requests_total{status=~"5.."}[5m]))
+              / sum(rate(minicuzdan_http_requests_total[5m])) > 0.05
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "minicuzdan: isteklerin %5'ten fazlası 5xx dönüyor"
