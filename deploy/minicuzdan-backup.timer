@@ -1,0 +1,14 @@
+# /etc/systemd/system/minicuzdan-backup.timer
+# cron'un systemd karşılığı: her gece 03:00'te minicuzdan-backup.service'i çalıştırır.
+[Unit]
+Description=minicuzdan gunluk yedek zamanlayicisi
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+# VM 03:00'te kapalıysa, açılınca kaçırdığı yedeği hemen alır
+Persistent=true
+# Birçok sunucu aynı saniyede yedek almasın (burada tek sunucu ama iyi alışkanlık)
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

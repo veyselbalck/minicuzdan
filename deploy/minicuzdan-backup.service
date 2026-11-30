@@ -1,0 +1,12 @@
+# /etc/systemd/system/minicuzdan-backup.service
+# Tek seferlik iş: yedeği al ve çık. Kendisi zamanlanmaz, onu .timer tetikler.
+[Unit]
+Description=minicuzdan Postgres yedegi
+Requires=docker.service
+After=docker.service minicuzdan.service
+
+[Service]
+Type=oneshot
+User=deploy
+Group=deploy
+ExecStart=/opt/minicuzdan/scripts/backup.sh
