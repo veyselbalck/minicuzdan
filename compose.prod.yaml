@@ -1,6 +1,17 @@
 # Production (VM) farkları. compose.yaml'ın ÜZERİNE uygulanır.
 # Kullanım: VM'deki .env içine  COMPOSE_FILE=compose.yaml:compose.prod.yaml
+#                               APP_IMAGE_TAG=sha-xxxxxxx
 services:
+  # Sunucuda image DERLENMEZ: CI'ın test edip ghcr.io'ya gönderdiği image'ın aynısı çekilir.
+  # Etiket .env'den gelir; tanımlı değilse compose hata verip durur (:? = fail-fast).
+  migrate:
+    image: ghcr.io/veyselbalck/minicuzdan:${APP_IMAGE_TAG:?APP_IMAGE_TAG .env icinde tanimli olmali}
+    build: !reset null
+
+  app:
+    image: ghcr.io/veyselbalck/minicuzdan:${APP_IMAGE_TAG:?APP_IMAGE_TAG .env icinde tanimli olmali}
+    build: !reset null
+
   nginx:
     # !override: listeyi birleştirme, tamamen bununla değiştir
     ports: !override
