@@ -6,16 +6,26 @@ Hesap açma, bakiye sorgulama ve para transferi sunan bir cüzdan API'si ile bu 
 
 ## Kapsam
 
-| Alan | Uygulama |
-|---|---|
-| Uygulama | Django REST Framework, PostgreSQL. Transferler `transaction.atomic` ve `select_for_update` ile; deadlock'a karşı sıralı kilitleme. |
-| Container | Multi-stage Dockerfile, root olmayan kullanıcı, ortam değişkenleriyle yapılandırma (12-factor). |
-| Sunucu | Ubuntu Server 24.04 (Hyper-V). Anahtar tabanlı SSH, ufw (22/443), nginx ile TLS, systemd servisi. |
-| Yedekleme | Gecelik `pg_dump` (systemd timer), bütünlük doğrulaması, 7 gün saklama. Geri yükleme testi yapıldı. |
-| CI | GitHub Actions: PostgreSQL'e karşı test, image build, commit sha etiketiyle `ghcr.io`'ya yayın. |
-| Kubernetes | minikube. 2 replika, readiness/liveness probe, StatefulSet + PVC, migration Job, Ingress, rolling update ve rollback. |
-| İzleme | Prometheus metrikleri, kube-prometheus-stack, ServiceMonitor, alarm kuralları ve Grafana paneli (kod olarak). |
-| Olay yönetimi | Planlı veritabanı kesintisi tatbikatı ve olay raporu. |
+### Uygulama
+Django REST Framework ve PostgreSQL ile geliştirilmiş bir API. Transferler tek bir transaction içinde gerçekleşir; eşzamanlı isteklerde tutarlılık `select_for_update` ile satır kilitleme yoluyla sağlanır ve kilitler sabit sırayla alındığı için deadlock oluşmaz. Tutarlar `Decimal` olarak tutulur, negatif bakiye veritabanı kısıtıyla engellenir. Rollback senaryosu dahil 9 test bulunur.
+
+### Container
+Multi-stage Dockerfile ile son image yalnızca çalışma zamanı bağımlılıklarını içerir. Uygulama root olmayan bir kullanıcıyla çalışır ve kod dizinine yazamaz. Yapılandırma ve gizli bilgiler ortam değişkenlerinden okunur (12-factor); gizli anahtar tanımlı değilse uygulama başlamaz.
+
+### Sunucu
+Hyper-V üzerinde Ubuntu Server 24.04, ayrı bir NAT ağında sabit IP ile çalışır. SSH yalnızca anahtar ile erişilebilir, parola ve root girişi kapalıdır; ufw yalnızca 22 ve 443 portlarına izin verir. Servis, sudo yetkisi olmayan `deploy` kullanıcısıyla systemd altında çalışır ve önünde TLS sonlandıran nginx bulunur.
+
+### Yedekleme
+Veritabanı her gece systemd timer ile `pg_dump` alınarak yedeklenir. Yedek önce geçici dosyaya yazılır, `pg_restore --list` ile doğrulanır ve ardından atomik olarak yeniden adlandırılır; böylece yarım kalan bir dosya geçerli yedek gibi görünmez. 7 günden eski yedekler silinir. Yedekler ayrı bir veritabanına geri yüklenerek test edilmiştir.
+
+### CI
+Her push'ta GitHub Actions testleri gerçek bir PostgreSQL servisine karşı çalıştırır ve `manage.py check --deploy` ile güvenlik ayarlarını denetler. Testler geçerse image üretilir ve commit sha etiketiyle `ghcr.io`'ya yayınlanır. Paket yazma yetkisi yalnızca image job'una verilmiştir.
+
+### Kubernetes
+Uygulama minikube üzerinde 2 replika olarak, CPU ve bellek limitleriyle çalışır. Readiness probe `/health` üzerinden veritabanı erişimini, liveness probe ise yalnızca sürecin ayakta olduğunu kontrol eder. PostgreSQL kalıcı diskli bir StatefulSet, migration ayrı bir Job olarak çalışır; yapılandırma ConfigMap ve Secret ile, dış erişim Ingress ile sağlanır. Rolling update ve `kubectl rollout undo` ile geri alma test edilmiştir.
+
+### İzleme
+Uygulama istek sayısı, gecikme histogramı ve transfer sonuçlarına ait Prometheus metrikleri üretir; gunicorn'un çoklu worker yapısında metrikler birleştirilir. Prometheus ve Grafana kube-prometheus-stack (Helm) ile kurulur. ServiceMonitor, alarm kuralları ve Grafana paneli repoda kod olarak tutulur.
 
 ## Mimari
 
@@ -36,21 +46,28 @@ Hesap açma, bakiye sorgulama ve para transferi sunan bir cüzdan API'si ile bu 
 
 ## Arıza tatbikatı: veritabanı kesintisi
 
-Veritabanı planlı olarak durduruldu. Readiness kontrolü başarısız olan pod'lar yeniden başlatılmadan trafikten çıkarıldı ve `MinicuzdanHazirPodYok` alarmı yaklaşık bir dakika içinde tetiklendi. Veritabanı geri açıldığında servis veri kaybı olmadan normale döndü.
+Veritabanı planlı olarak durduruldu. Readiness kontrolü başarısız olan pod'lar yeniden başlatılmadan trafikten çıkarıldı ve alarm yaklaşık bir dakika içinde tetiklendi. Veritabanı geri açıldığında servis veri kaybı olmadan normale döndü.
 
 Zaman çizelgesi, kök neden ve önlemler: [`docs/incidents/001-db-down.md`](docs/incidents/001-db-down.md)
 
-![Kesinti sırasında Grafana](docs/img/grafana-db-down.png)
+### Grafana: kesinti sırasında panel
+Hazır pod sayısı 0'a düştü, 5xx oranı yükseldi ve transfer trafiği kesildi. Pod bellek kullanımı sabit kaldı; pod'lar yeniden başlatılmadı.
+
+![Kesinti sırasında Grafana paneli](docs/img/grafana-db-down.png)
+
+### Prometheus: alarm durumu
+- **`MinicuzdanHazirPodYok` — FIRING (kırmızı):** Hazır app pod'u 1 dakikadan uzun süre kalmadığı için tetiklendi.
+- **`MinicuzdanYuksek5xx` — PENDING (sarı):** 5xx oranı %5 eşiğini aştı; alarma dönüşmeden önce 5 dakikalık bekleme süresi doluyordu.
 
 ![Prometheus alarm durumu](docs/img/prometheus-alert-firing.png)
 
 ## Tasarım kararları
 
-- **Liveness veritabanından bağımsız.** Veritabanı kesintisinde pod'lar yeniden başlatma döngüsüne girmez; readiness pod'u yalnızca trafikten çıkarır.
+- **Liveness veritabanından bağımsız.** Veritabanı kesintisinde pod'lar yeniden başlatma döngüsüne girmez; readiness pod'u yalnızca trafikten çıkarır. Tatbikatta pod'lar hiç yeniden başlamadı (RESTARTS 0).
 - **Migration ayrı bir iş olarak çalışır** (Compose'ta servis, Kubernetes'te Job). Replikalar aynı anda şema değiştirmeye çalışmaz.
 - **Image etiketi `latest` değil, commit sha.** Çalışan sürüm izlenebilir ve geri alınabilir.
-- **Metrik etiketlerinde URL değil URL kalıbı** (`accounts/<int:pk>`). Yüksek kardinalitenin önüne geçer.
-- **Docker'ın yayınladığı portlar ufw'yi atlar** (iptables DNAT). Sunucuda yalnızca 443 yayınlanır, veritabanı portu açılmaz.
+- **Metrik etiketlerinde URL değil URL kalıbı** (`accounts/<int:pk>`). Her hesap için ayrı zaman serisi oluşmasının (yüksek kardinalite) önüne geçer.
+- **Docker'ın yayınladığı portlar ufw'yi atlar** (iptables DNAT). Bu nedenle sunucuda yalnızca 443 yayınlanır, veritabanı portu açılmaz.
 
 ## API
 
