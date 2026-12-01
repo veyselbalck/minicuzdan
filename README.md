@@ -61,6 +61,11 @@ Hazır pod sayısı 0'a düştü, 5xx oranı yükseldi ve transfer trafiği kesi
 
 ![Prometheus alarm durumu](docs/img/prometheus-alert-firing.png)
 
+### Toparlanma: kesintinin tamamı
+Veritabanı 02:27'de durduruldu, 02:37'de yeniden başlatıldı (saatler UTC+3; olay raporunda UTC). Hazır pod sayısı 2 → 0 → 2 seyretti, `/health` yanıtları 503'ten tekrar 200'e döndü ve 5xx oranı %0'a indi. App pod'larının bellek serisi kesintisizdir, yani pod'lar yeniden başlatılmadı; `db-0` serisindeki boşluk veritabanının kapalı kaldığı süreyi gösterir. Kesinti sonrasında bakiyeler kontrol edildi, veri kaybı yoktu.
+
+![Toparlanma sonrası Grafana paneli](docs/img/grafana-recovery.png)
+
 ## Tasarım kararları
 
 - **Liveness veritabanından bağımsız.** Veritabanı kesintisinde pod'lar yeniden başlatma döngüsüne girmez; readiness pod'u yalnızca trafikten çıkarır. Tatbikatta pod'lar hiç yeniden başlamadı (RESTARTS 0).
@@ -129,7 +134,18 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 ```
 </details>
 
-## Bilinen kısıtlar
+## Karşılaşılan sorunlar ve çözümleri
+
+| Sorun | Teşhis | Çözüm |
+|---|---|---|
+| ufw'de kapalı olan 443 portuna dışarıdan erişilebiliyordu. | `iptables -t nat -L DOCKER` çıktısında Docker'ın DNAT kuralları ufw'den önce işletiliyordu. | Yalnızca gerekli port yayınlandı, veritabanı portu hiç yayınlanmadı. |
+| Hyper-V VM'inin IP adresi her yeniden başlatmada değişiyordu. | Default Switch'in DHCP ile adres dağıttığı tespit edildi. | Internal switch + NAT kuruldu, VM'e netplan ile sabit IP verildi. |
+| `reboot` sonrası VM donmuş görünüyordu, SSH şifreden sonra kopuyordu. | Heartbeat ve `uptime` ile VM'in donmadığı, kapanma sürecinin yarıda kaldığı görüldü. | Kontrollü yeniden başlatma, checkpoint alındı; sonraki reboot'lar sorunsuz. |
+| Container'da gunicorn root olmayan kullanıcıyla başlamıyordu. | gunicorn'un ev dizininde kontrol soketi oluşturmak istediği görüldü. | Kullanıcı ev diziniyle oluşturuldu; kod dizini yine salt okunur kaldı. |
+| İlk CI çalışması başarısız oldu. | `check --deploy` kullanılmayan bir e-posta ayarı için `mail.E001` hatası verdi. | Gereksiz ayar kaldırıldı, pipeline yeşile döndü. |
+| DB geri açıldıktan hemen sonra istekler hâlâ 503 dönüyordu. | Pod hazır olsa da Ingress endpoint listesinin güncellenmesinin birkaç saniye sürdüğü görüldü. | Toparlanma, readiness geçişi ve trafik dönüşü ayrı ayrı doğrulanarak raporlandı. |
+
+## Bilinen eksikler
 
 - CD yok; dağıtım manuel. Sunucu henüz `ghcr.io` image'ına geçirilmedi.
 - Alertmanager devre dışı; bildirim kanalı yok.
