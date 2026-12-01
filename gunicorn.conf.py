@@ -4,7 +4,9 @@ import shutil
 
 from prometheus_client import multiprocess
 
-bind = "0.0.0.0:8000"
+# 8000: uygulama trafiği (nginx / Ingress buraya gelir).
+# 9100: sadece /metrics (Prometheus pod'a doğrudan gelir). Dışarıya hiç yayınlanmaz.
+bind = ["0.0.0.0:8000", "0.0.0.0:9100"]
 workers = int(os.environ.get("GUNICORN_WORKERS", "2"))
 accesslog = "-"
 

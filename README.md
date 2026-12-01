@@ -36,7 +36,7 @@ Uygulama istek sayısı, gecikme histogramı ve transfer sonuçlarına ait Prome
                                                                                ▼
  Kubernetes (minikube)
    Ingress (nginx) ─► Service app ─► Deployment app ×2 ─► Service db ─► StatefulSet db-0 ─► PVC 1Gi
-                                          ▲ /metrics
+                                          ▲ :9100/metrics (yalnızca cluster içi)
                      Prometheus ──────────┘ ─► Grafana paneli, alarm kuralları
 
  Sunucu (Hyper-V VM, 192.168.50.10)
@@ -73,6 +73,7 @@ Veritabanı 02:27'de durduruldu, 02:37'de yeniden başlatıldı (saatler UTC+3; 
 - **Image etiketi `latest` değil, commit sha.** Çalışan sürüm izlenebilir ve geri alınabilir.
 - **Metrik etiketlerinde URL değil URL kalıbı** (`accounts/<int:pk>`). Her hesap için ayrı zaman serisi oluşmasının (yüksek kardinalite) önüne geçer.
 - **Docker'ın yayınladığı portlar ufw'yi atlar** (iptables DNAT). Bu nedenle sunucuda yalnızca 443 yayınlanır, veritabanı portu açılmaz.
+- **Metrikler ayrı portta (9100).** Uygulama portunda (8000) `/metrics` 404 döner; nginx ve Ingress yalnızca 8000'e yönlendirdiği için metrikler dışarıdan görünmez, Prometheus pod'a doğrudan bağlanır. Bir test bu davranışı korur.
 
 ## API
 
@@ -82,7 +83,7 @@ Veritabanı 02:27'de durduruldu, 02:37'de yeniden başlatıldı (saatler UTC+3; 
 | `GET` | `/accounts/<id>` | Hesap ve bakiye |
 | `POST` | `/transfers` | Transfer: `{"from_account": 1, "to_account": 2, "amount": "120.00"}`. Yetersiz bakiyede 400. |
 | `GET` | `/health` | Veritabanı kontrolü. Ulaşılamazsa 503. |
-| `GET` | `/metrics` | Prometheus metrikleri |
+| `GET` | `/metrics` | Prometheus metrikleri. Yalnızca 9100 portunda; uygulama portunda 404. |
 
 ## Çalıştırma
 
@@ -150,7 +151,6 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 - CD yok; dağıtım manuel. Sunucu henüz `ghcr.io` image'ına geçirilmedi.
 - Alertmanager devre dışı; bildirim kanalı yok.
 - Self-signed sertifika; Kubernetes Ingress'te TLS yok.
-- `/metrics` Ingress üzerinden erişilebilir durumda.
 - Tek PostgreSQL instance; yedekler sunucu dışına kopyalanmıyor.
 
 **Yol haritası:** Ansible ile sunucu kurulumu (Ubuntu, Rocky Linux), disk doluluğu ve hatalı deploy tatbikatları.

@@ -10,6 +10,6 @@ spec:
     matchLabels:
       app: minicuzdan
   endpoints:
-    - port: http          # Service'teki port adı
+    - port: metrics       # Service'teki port adı (9100, sadece metrik)
       path: /metrics
       interval: 15s

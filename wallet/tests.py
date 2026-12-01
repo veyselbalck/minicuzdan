@@ -88,8 +88,13 @@ class MetricsTests(APITestCase):
         a = Account.objects.create(owner="a", balance=Decimal("10.00"))
         b = Account.objects.create(owner="b", balance=Decimal("0.00"))
         self.client.post("/transfers", {"from_account": a.id, "to_account": b.id, "amount": "1.00"}, format="json")
-        r = self.client.get("/metrics")
+        r = self.client.get("/metrics", SERVER_PORT="9100")
         self.assertEqual(r.status_code, 200)
         self.assertIn(b'minicuzdan_transfers_total{result="ok"}', r.content)
         # etiket URL kalıbı olmalı, tek tek id değil
         self.assertIn(b'route="transfers"', r.content)
+
+    def test_metrics_hidden_on_app_port(self):
+        # nginx/Ingress'in eriştiği uygulama portundan metrik sızmamalı
+        r = self.client.get("/metrics", SERVER_PORT="8000")
+        self.assertEqual(r.status_code, 404)

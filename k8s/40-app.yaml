@@ -27,7 +27,10 @@ spec:
           # latest değil: hangi commit'in çalıştığı belli, rollback mümkün
           image: ghcr.io/veyselbalck/minicuzdan:sha-bfddd9c
           ports:
-            - containerPort: 8000
+            - name: http
+              containerPort: 8000
+            - name: metrics          # sadece Prometheus; Ingress buraya yönlenmez
+              containerPort: 9100
           envFrom:
             - configMapRef: { name: minicuzdan-config }
             - secretRef: { name: minicuzdan-secrets }
@@ -71,6 +74,9 @@ spec:
   selector:
     app: minicuzdan            # bu etiketli ve READY olan pod'lara dağıtır
   ports:
-    - name: http               # ServiceMonitor portu adıyla seçer
+    - name: http               # Ingress bu porta gelir → pod 8000 (/metrics burada 404)
       port: 80
       targetPort: 8000
+    - name: metrics            # ServiceMonitor portu adıyla seçer → pod 9100
+      port: 9100
+      targetPort: 9100

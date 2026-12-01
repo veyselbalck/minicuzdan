@@ -32,7 +32,8 @@ COPY . .
 
 USER app
 
-EXPOSE 8000
+# 8000 uygulama, 9100 sadece metrik (belgeleme amaçlı; dışarı açmak için ayrıca publish gerekir)
+EXPOSE 8000 9100
 
 # bind, worker sayısı ve metrik klasörü hazırlığı gunicorn.conf.py'de
 CMD ["gunicorn", "-c", "gunicorn.conf.py", "config.wsgi:application"]

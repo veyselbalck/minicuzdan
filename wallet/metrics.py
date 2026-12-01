@@ -7,7 +7,7 @@ hepsini toplayıp tek sonuç döner. Verilmemişse (testler, runserver) normal t
 import os
 import time
 
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     REGISTRY,
@@ -54,7 +54,16 @@ class MetricsMiddleware:
         return response
 
 
+# Metrikler sadece bu porttan verilir. SERVER_PORT, isteğin geldiği dinleme soketinin
+# portudur (gunicorn doldurur, Host başlığından gelmez), yani dışarıdan taklit edilemez.
+METRICS_PORT = os.environ.get("METRICS_PORT", "9100")
+
+
 def metrics_view(request):
+    # Uygulama portundan (8000) gelen /metrics isteği: yokmuş gibi davran.
+    # Böylece nginx ve Ingress /metrics'i dışarıya taşıyamaz.
+    if request.META.get("SERVER_PORT") != METRICS_PORT:
+        raise Http404()
     if os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
         registry = CollectorRegistry()
         multiprocess.MultiProcessCollector(registry)
