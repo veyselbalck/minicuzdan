@@ -1,32 +1,82 @@
 # minicuzdan
 
-Küçük bir cüzdan API'si (hesap aç, bakiye, transfer) ve onu çalıştıran altyapı.
-Amaç uygulamanın kendisi değil; bir servisi **paketlemek, sunucuya kurmak, yedeklemek, otomatik test edip yayınlamak, Kubernetes'te çalıştırmak, izlemek ve arıza anında teşhis etmek**. Junior System & Cloud Engineer rolüne hazırlık için uçtan uca kurduğum bir laboratuvar.
+**minicuzdan**, hesap açma, bakiye sorgulama ve para transferi yapan küçük bir cüzdan API'si. Asıl odak uygulamanın kendisi değil, onu çalıştıran altyapı.
+
+Bu projede bir servisi baştan sona ayağa kaldırmayı denedim. Önce Docker ile paketleyip bir Linux sunucuya kurdum ve veritabanının düzenli yedeğini aldım. Ardından GitHub Actions ile her değişiklikte testlerin çalışmasını ve image'ın otomatik yayınlanmasını sağladım. Son olarak servisi Kubernetes'te çalıştırdım, Prometheus ve Grafana ile izledim. Bilerek bir veritabanı arızası çıkarıp nasıl fark edildiğini ve çözüldüğünü olay raporu olarak yazdım.
+
+Junior System & Cloud Engineer rolüne hazırlanırken ev laboratuvarımda kurdum.
 
 ![Grafana paneli](docs/img/grafana-normal.png)
 
-## Neler var
+## Neler yaptım
 
-| Alan | Ne yaptım | Nerede |
-|---|---|---|
-| Uygulama | Django REST + Postgres. Transfer `transaction.atomic` + `select_for_update` (satırlar id sırasıyla kilitlenir, race condition ve deadlock'a karşı). Para `Decimal`, DB'de bakiye ≥ 0 kısıtı. 9 test (rollback testi dahil). | `wallet/` |
-| Container | Multi-stage Dockerfile, root olmayan kullanıcı (uid 10001), kod salt okunur. Ayarlar ortam değişkenlerinden (12-factor), DEBUG varsayılan kapalı. | `Dockerfile`, `config/settings.py` |
-| Yerel ortam | compose: db → migrate (tek seferlik) → app → nginx, healthcheck'lerle sıralı açılış. DB portu dışarıya kapalı. | `compose.yaml` |
-| Sunucu | Hyper-V'de Ubuntu Server 24.04: kendi NAT ağı ve sabit IP, SSH sadece anahtarla, root girişi kapalı, ufw. Uygulama sudo'suz `deploy` hesabıyla systemd servisi olarak; nginx'te TLS, dışarıya sadece 22 ve 443. | `compose.prod.yaml`, `nginx/prod.conf` |
-| Yedek | Her gece systemd timer ile `pg_dump`; geçici isimle yazılır, `pg_restore --list` ile doğrulanır, atomik olarak yeniden adlandırılır, 7 gün saklanır. Ayrı bir veritabanına geri yükleme tatbikatı yapıldı. | `scripts/backup.sh`, `deploy/` |
-| CI | GitHub Actions: testler gerçek Postgres'e karşı + `check --deploy`; geçerse image commit sha'sıyla `ghcr.io`'ya. En az yetki (`packages: write` sadece image job'unda). | `.github/workflows/ci.yml` |
-| Kubernetes | minikube: 2 replica, requests/limits, readiness (`/health`) ve liveness (TCP, bilerek DB'den bağımsız), Postgres StatefulSet + PVC, migration Job, ConfigMap/Secret, Ingress. Rolling update (`maxUnavailable: 0`) ve `kubectl rollout undo` denendi. | `k8s/` |
-| İzleme | Uygulamaya Prometheus metrikleri (istek sayısı, gecikme histogramı, transfer sonucu; gunicorn çoklu worker desteğiyle). kube-prometheus-stack (Helm), ServiceMonitor, 2 alarm kuralı ve Grafana paneli git'te kod olarak. | `wallet/metrics.py`, `k8s/monitoring/` |
-| Arıza tatbikatı | DB bilerek durduruldu; belirti → tespit → kök neden → çözüm → önlem raporu. | [`docs/incidents/001-db-down.md`](docs/incidents/001-db-down.md) |
+### Uygulama
+Django REST Framework ve PostgreSQL ile yazılmış küçük bir API. Para transferi tek bir veritabanı işlemi (transaction) içinde yapılıyor: ya iki hesap birden güncelleniyor ya da hiçbiri. Aynı anda gelen iki transfer birbirini ezmesin diye ilgili satırlar kilitleniyor. Kilitler her zaman id sırasıyla alındığı için iki işlemin sonsuza kadar birbirini beklemesi (deadlock) de önleniyor.
+
+Tutarlar küsurat hatası olmasın diye `float` değil `Decimal` olarak tutuluyor. Bakiyenin eksiye düşmemesi hem kodda hem de veritabanındaki bir kısıtla garanti ediliyor. Toplam 9 test var; bunlardan biri, transfer yarıda hata verirse paranın geri alındığını (rollback) kontrol ediyor.
+
+📁 `wallet/`
+
+### Container
+Uygulama iki aşamalı (multi-stage) bir Dockerfile ile paketleniyor. Bağımlılıklar ilk aşamada kuruluyor, son image'a sadece çalışmak için gerekenler giriyor. Container içinde uygulama root olarak değil, yetkisi kısıtlı ayrı bir kullanıcıyla (uid 10001) çalışıyor ve kendi kod dosyalarını değiştiremiyor.
+
+Şifre, gizli anahtar gibi ayarlar koda yazılmıyor, ortam değişkenlerinden okunuyor (12-factor). Debug modu varsayılan olarak kapalı. Gizli anahtar verilmezse uygulama hiç açılmıyor; yanlış ayarla sessizce çalışmaktansa baştan hata veriyor.
+
+📁 `Dockerfile`, `config/settings.py`
+
+### Yerel ortam
+Docker Compose ile dört servis sırayla ayağa kalkıyor: önce veritabanı, sonra bir kerelik migration, sonra uygulama, en son nginx. Her servis bir öncekinin gerçekten hazır olmasını (healthcheck) bekliyor. Veritabanının portu dışarıya açılmıyor; ona sadece uygulama ulaşabiliyor.
+
+📁 `compose.yaml`
+
+### Sunucu
+Hyper-V üzerinde bir Ubuntu Server 24.04 sanal makinesi kurdum ve ona kendi NAT ağında sabit bir IP verdim. SSH'a sadece anahtarla girilebiliyor; şifreyle ve root olarak giriş kapalı. Güvenlik duvarı (ufw) dışarıya yalnızca 22 (SSH) ve 443 (HTTPS) portlarını açıyor.
+
+Uygulama, sudo yetkisi olmayan ayrı bir `deploy` kullanıcısıyla, systemd servisi olarak çalışıyor. Sunucu yeniden başladığında kendiliğinden açılıyor. Önünde TLS ile çalışan bir nginx var (self-signed sertifika).
+
+📁 `compose.prod.yaml`, `nginx/prod.conf`
+
+### Yedekleme
+Her gece bir systemd timer veritabanının yedeğini (`pg_dump`) alıyor. Yedek önce geçici bir isimle yazılıyor, sonra okunabilir olduğu kontrol ediliyor ve ancak o zaman asıl adına çevriliyor. Böylece yarım kalmış bir dosya hiçbir zaman sağlam bir yedek gibi görünmüyor. 7 günden eski yedekler otomatik olarak siliniyor.
+
+Yedeğin gerçekten işe yaradığını görmek için onu ayrı bir veritabanına geri yükleyip verileri kontrol ettim (restore tatbikatı).
+
+📁 `scripts/backup.sh`, `deploy/`
+
+### CI (sürekli entegrasyon)
+Her push'ta GitHub Actions testleri gerçek bir PostgreSQL'e karşı çalıştırıyor ve Django'nun güvenlik kontrolünden (`check --deploy`) geçiriyor. Testler geçerse image üretiliyor ve commit kimliğiyle (sha) `ghcr.io`'ya yükleniyor. Image yükleme yetkisi sadece bu işi yapan adıma verildi (en az yetki ilkesi).
+
+📁 `.github/workflows/ci.yml`
+
+### Kubernetes
+Uygulamayı minikube üzerinde iki kopya (replica) halinde çalıştırdım. Her pod'un ne kadar CPU ve bellek kullanabileceği sınırlı. Kubernetes her pod için iki ayrı kontrol yapıyor: readiness, pod'un trafik almaya hazır olup olmadığına `/health` ile bakıyor; liveness ise sadece sürecin ayakta olup olmadığına bakıyor. Neden ayrı olduklarını aşağıda anlattım.
+
+Veritabanı kalıcı diski olan bir StatefulSet olarak, migration ise ayrı bir Job olarak çalışıyor. Ayarlar ConfigMap'te, şifreler Secret'ta duruyor; dışarıdan erişim Ingress üzerinden. Yeni sürümü kesinti olmadan yayınlamayı (rolling update) ve `kubectl rollout undo` ile eski sürüme geri dönmeyi denedim.
+
+📁 `k8s/`
+
+### İzleme
+Uygulama, Prometheus'un okuyabileceği metrikler üretiyor: istek sayısı, yanıt süresi ve başarılı/başarısız transfer sayısı. Gunicorn birden fazla worker ile çalıştığı için metrikler tüm worker'lardan birlikte toplanıyor.
+
+Prometheus ve Grafana'yı Helm ile kurdum (kube-prometheus-stack). Prometheus'un uygulamayı bulması için gereken tanım (ServiceMonitor), iki alarm kuralı ve Grafana paneli git'te kod olarak duruyor; arayüzden elle tıklanarak oluşturulmadı.
+
+📁 `wallet/metrics.py`, `k8s/monitoring/`
+
+### Arıza tatbikatı
+Veritabanını bilerek durdurdum ve sistemin bunu nasıl gösterdiğini izledim. Belirtiyi, nasıl tespit ettiğimi, kök nedeni, çözümü ve bir daha olmaması için alınabilecek önlemleri bir olay raporunda yazdım.
+
+📄 [`docs/incidents/001-db-down.md`](docs/incidents/001-db-down.md)
 
 ## Mimari
+
+Aynı uygulama iki ayrı ortamda çalışıyor: Kubernetes'te (minikube) ve Hyper-V'deki sunucuda. Image'lar GitHub Actions tarafından üretilip `ghcr.io`'ya konuyor.
 
 ```
                     ┌──────────── GitHub ────────────┐
    git push ──────► │ Actions: test (Postgres) ─► build ─► ghcr.io/veyselbalck/minicuzdan:sha-xxxxxxx
                     └────────────────────────────────┘                         │ image çekilir
                                                                                ▼
- Kubernetes (minikube)                                                          
+ Kubernetes (minikube)
    Ingress (nginx) ─► Service app ─► Deployment app ×2 ─► Service db ─► StatefulSet db-0 ─► PVC 1Gi
                                           ▲ /metrics
                      Prometheus ──────────┘ ─► Grafana paneli, alarm kuralları
@@ -38,35 +88,36 @@ Amaç uygulamanın kendisi değil; bir servisi **paketlemek, sunucuya kurmak, ye
 
 ## API
 
+API'de beş uç nokta var. Hesap açılırken başlangıç bakiyesi verilebiliyor.
+
 | Yöntem | Yol | Açıklama |
 |---|---|---|
-| `POST` | `/accounts` | `{"owner": "Ayse", "balance": "500.00"}` |
-| `GET` | `/accounts/<id>` | Hesap ve bakiye |
-| `POST` | `/transfers` | `{"from_account": 1, "to_account": 2, "amount": "120.00"}` (yetersiz bakiye → 400) |
-| `GET` | `/health` | DB'ye `SELECT 1`; ulaşılamazsa 503 |
-| `GET` | `/metrics` | Prometheus formatında metrikler |
+| `POST` | `/accounts` | Hesap açar. Örnek: `{"owner": "Ayse", "balance": "500.00"}` |
+| `GET` | `/accounts/<id>` | Hesabı ve bakiyesini döner. |
+| `POST` | `/transfers` | Para gönderir. Örnek: `{"from_account": 1, "to_account": 2, "amount": "120.00"}`. Bakiye yetmezse 400 döner. |
+| `GET` | `/health` | Veritabanına `SELECT 1` gönderir. Ulaşamazsa 503 döner. |
+| `GET` | `/metrics` | Prometheus formatında metrikleri döner. |
 
 ## Çalıştırma
 
-**Testler (yerel, SQLite):**
+**Testler.** Yerelde SQLite ile, Docker olmadan çalışır:
 ```bash
 python -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
 DJANGO_DEBUG=1 python manage.py test
 ```
 
-**compose (yerel, Postgres + nginx, http://localhost:8080):**
+**Docker Compose.** PostgreSQL ve nginx ile birlikte açılır, adres http://localhost:8080 olur:
 ```bash
 cp .env.example .env    # "degistir-beni" yazan değerleri doldur
 docker compose up -d --build
 curl -sS http://localhost:8080/health
 ```
 
-**Kubernetes (minikube):**
+**Kubernetes (minikube).** Şifreler git'te tutulmuyor; kurulum sırasında rastgele üretilip doğrudan cluster'a veriliyor:
 ```bash
 minikube start --driver=docker --cpus=2 --memory=4096
 minikube addons enable ingress
 kubectl apply -f k8s/00-namespace.yaml -f k8s/10-config.yaml
-# Sırlar git'te değil; o anda rastgele üretilip doğrudan cluster'a verilir
 kubectl -n minicuzdan create secret generic minicuzdan-secrets \
   --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 24)" \
   --from-literal=DJANGO_SECRET_KEY="$(openssl rand -base64 48)"
@@ -76,7 +127,7 @@ kubectl apply -f k8s/40-app.yaml -f k8s/50-ingress.yaml && kubectl -n minicuzdan
 curl -sS --resolve minicuzdan.k8s.local:80:$(minikube ip) http://minicuzdan.k8s.local/health
 ```
 
-**İzleme:**
+**İzleme.** Prometheus ve Grafana Helm ile kurulur, panel ve alarmlar git'ten uygulanır:
 ```bash
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm upgrade --install kps prometheus-community/kube-prometheus-stack \
@@ -86,17 +137,24 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 ```
 
 ## Bilinçli tasarım kararları
-- **Liveness DB'ye bakmıyor.** DB düşünce bütün app pod'larını yeniden başlatmak sorunu çözmez, büyütür. Readiness ise DB'ye bakar; ulaşılamayan pod trafikten çıkar. Tatbikatta doğrulandı: DB yokken RESTARTS 0 kaldı.
-- **Migration ayrı iş** (compose'ta ayrı servis, Kubernetes'te Job): iki replica aynı anda migrate'e girip yarışmasın.
-- **Image etiketi `latest` değil commit sha'sı:** hangi kodun çalıştığı belli, geri dönüş mümkün.
-- **Metrik etiketlerinde URL değil URL kalıbı** (`accounts/<int:pk>`): her hesap id'si ayrı zaman serisi olmasın.
-- **Docker publish ettiği portlarda ufw'yi atlar** (iptables DNAT). Sunucuda bu yüzden sadece 443 publish edildi, veritabanı hiç publish edilmedi.
 
-## Bilinen eksikler / sıradakiler
-Dürüst durum; bunlar henüz yapılmadı:
-- **CD yok:** CI image üretiyor, deploy elle (`kubectl apply`). VM'deki kurulum ayrıca daha eski bir yerel build ile çalışıyor; ghcr.io'dan çekecek hale getirilmedi.
-- Alertmanager kapalı; alarmlar sadece Prometheus arayüzünde görünüyor, bildirim kanalı yok.
-- TLS sertifikası self-signed; Kubernetes Ingress'te TLS yok.
-- `/metrics` Ingress üzerinden dışarıya da açık; üretimde sadece cluster içinden erişilmeli.
-- Tek Postgres pod'u (yedekli değil); yedekler aynı sunucuda duruyor (başka bir yere kopyalanmıyor).
-- Sonraki adımlar: Ansible ile sunucu kurulumu (Ubuntu + Rocky Linux), disk-dolu ve hatalı-deploy tatbikatları.
+**Liveness veritabanına bakmıyor.** Veritabanı çöktüğünde uygulama pod'larını yeniden başlatmak sorunu çözmez, aksine büyütür. Bu yüzden liveness sadece uygulamanın ayakta olup olmadığına bakıyor. Readiness ise veritabanını kontrol ediyor: veritabanına ulaşamayan pod yeniden başlatılmıyor, sadece trafikten çıkarılıyor. Tatbikatta bunu doğruladım; veritabanı yokken pod'lar hiç yeniden başlamadı (RESTARTS 0).
+
+**Migration ayrı bir iş olarak çalışıyor.** Compose'ta ayrı bir servis, Kubernetes'te bir Job. Migration uygulamanın içinde olsaydı, iki kopya aynı anda veritabanı şemasını değiştirmeye çalışıp birbirine karışabilirdi.
+
+**Image etiketi `latest` değil, commit sha'sı.** Böylece hangi kodun çalıştığı her zaman belli oluyor. Sorun çıkarsa belirli bir sürüme geri dönülebiliyor.
+
+**Metriklerde URL'nin kendisi değil kalıbı kullanılıyor.** `/accounts/5` yerine `accounts/<int:pk>` kaydediliyor. Aksi halde her hesap numarası Prometheus'ta ayrı bir zaman serisi oluşturur ve veri gereksiz yere şişer.
+
+**Docker, açtığı portlarda ufw'yi atlıyor.** Docker kendi iptables kurallarını ufw'den önce işlettiği için ufw'de kapalı görünen bir port yine de erişilebilir olabiliyor. Bu yüzden sunucuda dışarıya sadece 443 açıldı, veritabanının portu hiç açılmadı.
+
+## Bilinen eksikler ve sıradakiler
+
+Bunlar henüz yapılmadı:
+
+- **Otomatik deploy (CD) yok.** CI image'ı üretiyor ama yayına alma elle yapılıyor (`kubectl apply`). Sunucudaki kurulum da hâlâ yerelde build edilmiş daha eski bir image ile çalışıyor; `ghcr.io`'dan çekecek hale getirilmedi.
+- **Alarmlar kimseye bildirilmiyor.** Alertmanager kapalı, alarmlar sadece Prometheus arayüzünde görünüyor.
+- **Sertifika self-signed.** Kubernetes tarafındaki Ingress'te ise TLS hiç yok.
+- **`/metrics` dışarıya açık.** Ingress üzerinden herkes erişebiliyor. Gerçek bir ortamda sadece cluster içinden erişilebilmeli.
+- **Veritabanı tek kopya, yedekler aynı sunucuda.** Sunucu kaybolursa yedekler de gider, çünkü başka bir yere kopyalanmıyorlar.
+- **Sıradakiler:** Ansible ile sunucu kurulumu (Ubuntu ve Rocky Linux), disk dolması ve hatalı deploy tatbikatları.
