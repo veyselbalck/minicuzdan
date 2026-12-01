@@ -7,13 +7,13 @@ Hesap açma, bakiye sorgulama ve para transferi sunan bir cüzdan API'si ile bu 
 ## Kapsam
 
 ### Uygulama
-Django REST Framework ve PostgreSQL ile geliştirilmiş bir API. Transferler tek bir transaction içinde gerçekleşir; eşzamanlı isteklerde tutarlılık `select_for_update` ile satır kilitleme yoluyla sağlanır ve kilitler sabit sırayla alındığı için deadlock oluşmaz. Tutarlar `Decimal` olarak tutulur, negatif bakiye veritabanı kısıtıyla engellenir. Rollback senaryosu dahil 9 test bulunur.
+Django REST Framework ve PostgreSQL ile geliştirilmiş bir API. Transferler tek bir transaction içinde gerçekleşir; eşzamanlı isteklerde tutarlılık `select_for_update` ile satır kilitleme yoluyla sağlanır ve kilitler sabit sırayla alındığı için deadlock oluşmaz. Tutarlar `Decimal` olarak tutulur, negatif bakiye veritabanı kısıtıyla engellenir. Rollback senaryosu dahil 10 test bulunur.
 
 ### Container
 Multi-stage Dockerfile ile son image yalnızca çalışma zamanı bağımlılıklarını içerir. Uygulama root olmayan bir kullanıcıyla çalışır ve kod dizinine yazamaz. Yapılandırma ve gizli bilgiler ortam değişkenlerinden okunur (12-factor); gizli anahtar tanımlı değilse uygulama başlamaz.
 
 ### Sunucu
-Hyper-V üzerinde Ubuntu Server 24.04, ayrı bir NAT ağında sabit IP ile çalışır. SSH yalnızca anahtar ile erişilebilir, parola ve root girişi kapalıdır; ufw yalnızca 22 ve 443 portlarına izin verir. Servis, sudo yetkisi olmayan `deploy` kullanıcısıyla systemd altında çalışır ve önünde TLS sonlandıran nginx bulunur.
+Hyper-V üzerinde Ubuntu Server 24.04, ayrı bir NAT ağında sabit IP ile çalışır. SSH yalnızca anahtar ile erişilebilir, parola ve root girişi kapalıdır; ufw yalnızca 22 ve 443 portlarına izin verir. Servis, sudo yetkisi olmayan `deploy` kullanıcısıyla systemd altında çalışır ve önünde TLS sonlandıran nginx bulunur. Sunucu image derlemez; CI'ın test edip `ghcr.io`'ya yayınladığı image'ı commit sha etiketiyle çeker. Sunucudaki image digest'i registry'deki ile karşılaştırılarak aynı olduğu doğrulanmıştır.
 
 ### Yedekleme
 Veritabanı her gece systemd timer ile `pg_dump` alınarak yedeklenir. Yedek önce geçici dosyaya yazılır, `pg_restore --list` ile doğrulanır ve ardından atomik olarak yeniden adlandırılır; böylece yarım kalan bir dosya geçerli yedek gibi görünmez. 7 günden eski yedekler silinir. Yedekler ayrı bir veritabanına geri yüklenerek test edilmiştir.
@@ -72,6 +72,7 @@ Veritabanı 02:27'de durduruldu, 02:37'de yeniden başlatıldı (saatler UTC+3; 
 - **Migration ayrı bir iş olarak çalışır** (Compose'ta servis, Kubernetes'te Job). Replikalar aynı anda şema değiştirmeye çalışmaz.
 - **Image etiketi `latest` değil, commit sha.** Çalışan sürüm izlenebilir ve geri alınabilir.
 - **Metrik etiketlerinde URL değil URL kalıbı** (`accounts/<int:pk>`). Her hesap için ayrı zaman serisi oluşmasının (yüksek kardinalite) önüne geçer.
+- **Image bir kez derlenir (build once, deploy many).** Sunucu ve Kubernetes aynı CI image'ını çalıştırır. Sunucuda sürüm değiştirmek ve geri almak aynı işlemdir: `.env` içindeki `APP_IMAGE_TAG` değiştirilir, `docker compose pull app migrate && docker compose up -d` çalıştırılır. Etiket tanımlı değilse Compose başlamaz.
 - **Docker'ın yayınladığı portlar ufw'yi atlar** (iptables DNAT). Bu nedenle sunucuda yalnızca 443 yayınlanır, veritabanı portu açılmaz.
 - **Metrikler ayrı portta (9100).** Uygulama portunda (8000) `/metrics` 404 döner; nginx ve Ingress yalnızca 8000'e yönlendirdiği için metrikler dışarıdan görünmez, Prometheus pod'a doğrudan bağlanır. Bir test bu davranışı korur.
 
@@ -103,6 +104,18 @@ DJANGO_DEBUG=1 python manage.py test
 cp .env.example .env    # "degistir-beni" değerlerini doldurun
 docker compose up -d --build
 curl -sS http://localhost:8080/health
+```
+</details>
+
+<details>
+<summary>Sunucuda sürüm güncelleme / geri alma</summary>
+
+```bash
+# deploy kullanıcısı, /opt/minicuzdan (git checkout)
+git pull
+sed -i 's/^APP_IMAGE_TAG=.*/APP_IMAGE_TAG=sha-xxxxxxx/' .env
+docker compose pull app migrate && docker compose up -d
+curl -k https://minicuzdan.local/health
 ```
 </details>
 
@@ -144,11 +157,12 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 | `reboot` sonrası VM donmuş görünüyordu, SSH şifreden sonra kopuyordu. | Heartbeat ve `uptime` ile VM'in donmadığı, kapanma sürecinin yarıda kaldığı görüldü. | Kontrollü yeniden başlatma, checkpoint alındı; sonraki reboot'lar sorunsuz. |
 | Container'da gunicorn root olmayan kullanıcıyla başlamıyordu. | gunicorn'un ev dizininde kontrol soketi oluşturmak istediği görüldü. | Kullanıcı ev diziniyle oluşturuldu; kod dizini yine salt okunur kaldı. |
 | İlk CI çalışması başarısız oldu. | `check --deploy` kullanılmayan bir e-posta ayarı için `mail.E001` hatası verdi. | Gereksiz ayar kaldırıldı, pipeline yeşile döndü. |
+| Kubernetes'e `apply` sırasında `etcdserver: request timed out` hatası alındı. | Cluster yeni açılmıştı; Service'in yine de güncellendiği `kubectl get svc` ile görüldü. Zaman aşımı, işlemin olmadığı anlamına gelmiyordu. | `apply` idempotent olduğu için tekrar çalıştırıldı, `unchanged` sonucuyla doğrulandı. |
 | DB geri açıldıktan hemen sonra istekler hâlâ 503 dönüyordu. | Pod hazır olsa da Ingress endpoint listesinin güncellenmesinin birkaç saniye sürdüğü görüldü. | Toparlanma, readiness geçişi ve trafik dönüşü ayrı ayrı doğrulanarak raporlandı. |
 
 ## Bilinen eksikler
 
-- CD yok; dağıtım manuel. Sunucu henüz `ghcr.io` image'ına geçirilmedi.
+- CD yok; sürüm değişikliği manuel.
 - Alertmanager devre dışı; bildirim kanalı yok.
 - Self-signed sertifika; Kubernetes Ingress'te TLS yok.
 - Tek PostgreSQL instance; yedekler sunucu dışına kopyalanmıyor.
