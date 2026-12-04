@@ -18,7 +18,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: migrate
-          image: ghcr.io/veyselbalck/minicuzdan:sha-35d22f6
+          image: ghcr.io/veyselbalck/minicuzdan:sha-4c5d8a6
           command: ["python", "manage.py", "migrate", "--noinput"]
           envFrom:
             - configMapRef: { name: minicuzdan-config }
