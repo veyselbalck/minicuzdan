@@ -1,10 +1,19 @@
 # kube-prometheus-stack Helm değerleri (minikube için hafifletilmiş).
 # Kurulum: helm upgrade --install kps prometheus-community/kube-prometheus-stack -n monitoring --create-namespace -f k8s/monitoring/values.yaml
 
-# Alertmanager kapalı (RAM). Alarm kuralları yine Prometheus'ta değerlendirilir,
-# Prometheus arayüzündeki "Alerts" sayfasında firing olarak görünür.
+# Alertmanager: Prometheus "ne zaman alarm" der, Alertmanager "kime, nasıl, kaç kez" der
+# (yönlendirme, gruplama, tekilleştirme, susturma). Telegram ayarı: alertmanagerconfig.yaml
 alertmanager:
-  enabled: false
+  enabled: true
+  alertmanagerSpec:
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { memory: 128Mi }
+    # AlertmanagerConfig nesnelerini sadece minicuzdan namespace'inden oku
+    # (operator, o config'in route'una otomatik namespace="minicuzdan" eşleşmesi ekler).
+    alertmanagerConfigNamespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: minicuzdan
 
 prometheus:
   prometheusSpec:

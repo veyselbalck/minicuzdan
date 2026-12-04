@@ -25,7 +25,7 @@ Her push'ta GitHub Actions testleri gerçek bir PostgreSQL servisine karşı ça
 Uygulama minikube üzerinde 2 replika olarak, CPU ve bellek limitleriyle çalışır. Readiness probe `/health` üzerinden veritabanı erişimini, liveness probe ise yalnızca sürecin ayakta olduğunu kontrol eder. PostgreSQL kalıcı diskli bir StatefulSet, migration ayrı bir Job olarak çalışır; yapılandırma ConfigMap ve Secret ile, dış erişim Ingress ile sağlanır. Rolling update ve `kubectl rollout undo` ile geri alma test edilmiştir.
 
 ### İzleme
-Uygulama istek sayısı, gecikme histogramı ve transfer sonuçlarına ait Prometheus metrikleri üretir; gunicorn'un çoklu worker yapısında metrikler birleştirilir. Prometheus ve Grafana kube-prometheus-stack (Helm) ile kurulur. ServiceMonitor, alarm kuralları ve Grafana paneli repoda kod olarak tutulur.
+Uygulama istek sayısı, gecikme histogramı ve transfer sonuçlarına ait Prometheus metrikleri üretir; gunicorn'un çoklu worker yapısında metrikler birleştirilir. Prometheus ve Grafana kube-prometheus-stack (Helm) ile kurulur. Alarmlar Alertmanager üzerinden bir Telegram ekip grubuna gönderilir; sorun düzeldiğinde ayrıca çözüldü bildirimi gelir. ServiceMonitor, alarm kuralları, bildirim yönlendirmesi ve Grafana paneli repoda kod olarak tutulur; bot token'ı yalnızca Kubernetes Secret'ta bulunur.
 
 ## Mimari
 
@@ -37,7 +37,10 @@ Uygulama istek sayısı, gecikme histogramı ve transfer sonuçlarına ait Prome
  Kubernetes (minikube)
    Ingress (nginx) ─► Service app ─► Deployment app ×2 ─► Service db ─► StatefulSet db-0 ─► PVC 1Gi
                                           ▲ :9100/metrics (yalnızca cluster içi)
-                     Prometheus ──────────┘ ─► Grafana paneli, alarm kuralları
+                     Prometheus ──────────┘ ─► Grafana paneli
+                         │ alarm kuralları
+                         ▼
+                     Alertmanager ─► Telegram (ekip grubu: FIRING / RESOLVED)
 
  Sunucu (Hyper-V VM, 192.168.50.10)
    ufw 22/443 ─► nginx :443 TLS ─► app (gunicorn) ─► postgres (volume)   ← systemd: minicuzdan.service
@@ -65,6 +68,23 @@ Hazır pod sayısı 0'a düştü, 5xx oranı yükseldi ve transfer trafiği kesi
 Veritabanı 02:27'de durduruldu, 02:37'de yeniden başlatıldı (saatler UTC+3; olay raporunda UTC). Hazır pod sayısı 2 → 0 → 2 seyretti, `/health` yanıtları 503'ten tekrar 200'e döndü ve 5xx oranı %0'a indi. App pod'larının bellek serisi kesintisizdir, yani pod'lar yeniden başlatılmadı; `db-0` serisindeki boşluk veritabanının kapalı kaldığı süreyi gösterir. Kesinti sonrasında bakiyeler kontrol edildi, veri kaybı yoktu.
 
 ![Toparlanma sonrası Grafana paneli](docs/img/grafana-recovery.png)
+
+### Bildirim: Alertmanager → Telegram
+Tatbikat Alertmanager kurulduktan sonra iki kez tekrarlandı.
+
+**Birinci tekrar** iki sorunu ortaya çıkardı:
+- Bildirimde metriği toplayan aracın etiketleri (`pod=kps-kube-state-metrics-…`, `instance=10.244.0.4:8080`) yer alıyordu. Bu bilgi nöbetçiyi arızalı servis yerine izleme bileşenine yönlendirebilirdi.
+- 5xx alarmı, veritabanı düzeldikten yaklaşık iki dakika sonra tetiklendi. Hataların tamamı kubelet'in `/health` readiness kontrollerinden geliyordu, kullanıcı trafiği yoktu. 5 dakikalık `rate` penceresi kesinti bittikten sonra da hataları içermeye devam ettiği için alarm geç çaldı.
+
+Kurallar buna göre düzeltildi: hazır pod alarmı yalnızca `namespace` ve `deployment` etiketlerini taşıyor, 5xx oranı ise `/health` dışındaki isteklerden hesaplanıyor; sağlık durumu zaten hazır pod alarmının kapsamında.
+
+**İkinci tekrar** düzeltmeyi doğruladı. Veritabanı 15:53'te durduruldu, bildirim 15:54'te geldi; 15:55'te açıldı, çözüldü bildirimi 15:59'da geldi. 5xx alarmı tetiklenmedi.
+
+| Tetiklendi | Çözüldü |
+|---|---|
+| ![Telegram FIRING bildirimi](docs/img/telegram-firing.png) | ![Telegram RESOLVED bildirimi](docs/img/telegram-resolved.png) |
+
+Çözüldü bildiriminde iki kayıt görünür: üstteki, kural düzeltilmeden önce oluşan alarmın eski etiketleri; alttaki ise yeni ve sade hali. Alertmanager alarmları etiket kümesiyle tanımlar, bu yüzden etiketlerin değişmesi yeni bir alarm kimliği oluşturdu. Çözüldü bildiriminin gecikmesi `groupInterval: 5m` ayarından gelir; bu ayar, kısa aralıklarla gidip gelen bir arızada nöbetçinin onlarca mesaj almasını önler.
 
 ## Tasarım kararları
 
@@ -143,6 +163,8 @@ curl -sS --resolve minicuzdan.k8s.local:80:$(minikube ip) http://minicuzdan.k8s.
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm upgrade --install kps prometheus-community/kube-prometheus-stack \
   -n monitoring --create-namespace -f k8s/monitoring/values.yaml --wait
+# Telegram bot token'ı (BotFather'dan alınır) repoda tutulmaz:
+kubectl -n minicuzdan create secret generic telegram-bot --from-literal=token="$TELEGRAM_BOT_TOKEN"
 kubectl apply -f k8s/monitoring/
 kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost:3000
 ```
@@ -159,11 +181,12 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 | İlk CI çalışması başarısız oldu. | `check --deploy` kullanılmayan bir e-posta ayarı için `mail.E001` hatası verdi. | Gereksiz ayar kaldırıldı, pipeline yeşile döndü. |
 | Kubernetes'e `apply` sırasında `etcdserver: request timed out` hatası alındı. | Cluster yeni açılmıştı; Service'in yine de güncellendiği `kubectl get svc` ile görüldü. Zaman aşımı, işlemin olmadığı anlamına gelmiyordu. | `apply` idempotent olduğu için tekrar çalıştırıldı, `unchanged` sonucuyla doğrulandı. |
 | DB geri açıldıktan hemen sonra istekler hâlâ 503 dönüyordu. | Pod hazır olsa da Ingress endpoint listesinin güncellenmesinin birkaç saniye sürdüğü görüldü. | Toparlanma, readiness geçişi ve trafik dönüşü ayrı ayrı doğrulanarak raporlandı. |
+| Alertmanager kurulurken 5xx alarmının bildirime dönüşmeyeceği fark edildi. | Kuraldaki düz `sum()` bütün etiketleri siliyordu. `namespace` etiketi olmayan bir alarm, Alertmanager'ın namespace eşleşmesine uymaz ve kimseye gönderilmez. | `sum by (namespace)` ile etiket korundu; ilk tatbikatta 5xx alarmı Telegram'a ulaştı. |
+| 5xx alarmı, kesinti bittikten sonra tetiklendi. | Hataların kubelet'in `/health` kontrollerinden geldiği, 5 dakikalık `rate` penceresinin kesinti sonrasında da hataları içerdiği görüldü. | 5xx oranı `/health` hariç hesaplanıyor; tatbikat tekrarlanarak doğrulandı. |
 
 ## Bilinen eksikler
 
 - CD yok; sürüm değişikliği manuel.
-- Alertmanager devre dışı; bildirim kanalı yok.
 - Self-signed sertifika; Kubernetes Ingress'te TLS yok.
 - Tek PostgreSQL instance; yedekler sunucu dışına kopyalanmıyor.
 

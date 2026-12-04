@@ -1,0 +1,23 @@
+# Alertmanager yönlendirmesi: minicuzdan alarmları Telegram'daki ekip grubuna gider.
+# Bot token'ı git'te YOK, Secret'ta:
+#   kubectl -n minicuzdan create secret generic telegram-bot --from-literal=token=...
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+metadata:
+  name: minicuzdan
+  namespace: minicuzdan
+spec:
+  route:
+    receiver: telegram
+    groupBy: ["alertname"]   # aynı alarm 2 pod için ateşlense de tek mesaj
+    groupWait: 30s           # ilk alarmdan sonra 30 sn bekle, aynı gruba gelenleri birlikte gönder
+    groupInterval: 5m        # gruba yeni alarm eklenirse en erken 5 dk sonra güncelleme
+    repeatInterval: 4h       # sorun sürüyorsa 4 saatte bir hatırlat (gece her dakika değil)
+  receivers:
+    - name: telegram
+      telegramConfigs:
+        - botToken:
+            name: telegram-bot
+            key: token
+          chatID: -5347645282  # "minicuzdan-alarm" grubu (kişisel değil, ekip kanalı)
+          sendResolved: true     # sorun düzelince "RESOLVED" mesajı da gelsin

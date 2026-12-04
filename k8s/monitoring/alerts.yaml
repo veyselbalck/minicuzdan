@@ -10,8 +10,10 @@ spec:
     - name: minicuzdan
       rules:
         - alert: MinicuzdanHazirPodYok
-          # kube-state-metrics'ten: app Deployment'ında trafik alabilen pod sayısı
-          expr: kube_deployment_status_replicas_available{namespace="minicuzdan", deployment="app"} < 1
+          # kube-state-metrics'ten: app Deployment'ında trafik alabilen pod sayısı.
+          # "max by": ham metrik, ölçen aracın (kube-state-metrics) pod/instance etiketlerini
+          # taşıyor; bildirimde nöbetçiyi yanlış pod'a yönlendirmesin diye sadece bunlar kalır.
+          expr: max by (namespace, deployment) (kube_deployment_status_replicas_available{namespace="minicuzdan", deployment="app"}) < 1
           for: 1m
           labels:
             severity: critical
@@ -19,9 +21,14 @@ spec:
             summary: "minicuzdan: hazır (Ready) pod kalmadı, servis cevap veremiyor"
             description: "Readiness probe /health başarısız. İlk bakılacak: veritabanı (db-0) ve app logları."
         - alert: MinicuzdanYuksek5xx
+          # "by (namespace)": düz sum() bütün etiketleri siler; namespace etiketi olmayan
+          # alarm Alertmanager'da minicuzdan route'una eşleşmez ve kimseye gitmez.
+          # route!="health": /health'e kubelet'in probe'ları istek atıyor, kullanıcı değil.
+          # DB tatbikatında (001) probe'ların 503'leri bu alarmı DB düzeldikten 2 dk sonra
+          # ateşletti. Sağlık zaten MinicuzdanHazirPodYok'un işi; burada kullanıcı trafiği ölçülür.
           expr: |
-            sum(rate(minicuzdan_http_requests_total{status=~"5.."}[5m]))
-              / sum(rate(minicuzdan_http_requests_total[5m])) > 0.05
+            sum by (namespace) (rate(minicuzdan_http_requests_total{status=~"5..", route!="health"}[5m]))
+              / sum by (namespace) (rate(minicuzdan_http_requests_total{route!="health"}[5m])) > 0.05
           for: 5m
           labels:
             severity: warning
