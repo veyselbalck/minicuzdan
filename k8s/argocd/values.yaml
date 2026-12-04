@@ -1,0 +1,29 @@
+# Argo CD Helm değerleri (argo/argo-cd). Kurulum komutu README'de.
+# Küçük kurulum: SSO (dex) ve bildirim bileşeni kapalı; her bileşene requests/limits
+# (minikube'de gerçek bellek sınırı container'ın cgroup'u, scheduler bunu bilmiyor).
+
+dex:
+  enabled: false          # SSO yok; tek kullanıcı: admin
+notifications:
+  enabled: false          # bildirimler zaten Alertmanager -> Telegram
+
+controller:               # git ile cluster'ı karşılaştırıp eşitleyen bileşen
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
+repoServer:               # git deposunu çekip manifestleri üreten bileşen
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 384Mi}
+server:                   # web arayüzü ve API
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+redis:                    # önbellek
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+applicationSet:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}

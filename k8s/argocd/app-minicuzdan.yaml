@@ -1,0 +1,23 @@
+# Argo CD Application: GitHub'daki k8s/ klasörünü (alt klasörler hariç) izler ve
+# minicuzdan namespace'ini ona eşitler. Deploy = git push, geri alma = git revert.
+# Secret'lar (minicuzdan-secrets, telegram-bot) git'te yok; Argo CD onlara dokunmaz.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: minicuzdan
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/veyselbalck/minicuzdan.git
+    targetRevision: main
+    path: k8s
+    directory:
+      recurse: false          # k8s/monitoring, k8s/cert-manager, k8s/argocd ayrı yönetiliyor
+  destination:
+    server: https://kubernetes.default.svc   # Argo CD'nin çalıştığı cluster
+    namespace: minicuzdan
+  syncPolicy:
+    automated:
+      prune: true             # git'ten silinen kaynak cluster'dan da silinir
+      selfHeal: true          # cluster'da elle yapılan değişiklik git'teki hale döndürülür

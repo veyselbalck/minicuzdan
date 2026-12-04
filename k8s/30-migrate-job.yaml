@@ -1,11 +1,16 @@
 # Migration: tek seferlik Job (compose'daki ayrı migrate servisinin karşılığı).
 # Uygulama pod'larının açılışına koymadık: 2 replica aynı anda migrate'e girip yarışırdı.
-# Job alanları değiştirilemez; yeni image ile tekrar çalıştırmak için önce: kubectl delete job migrate -n minicuzdan
+# Argo CD hook'u: her sync'te, Deployment güncellenmeden ÖNCE (PreSync) çalışır; eski Job
+# önce silinir (Job alanları değiştirilemez). Hook başarısızsa sync durur, yeni sürüm çıkmaz.
+# Image, 40-app.yaml'daki ile aynı tutulmalı: yeni kodun migration'ları yeni image'da.
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: migrate
   namespace: minicuzdan
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
 spec:
   backoffLimit: 4              # DB henüz hazır değilse birkaç kez tekrar dener
   template:
@@ -13,7 +18,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: migrate
-          image: ghcr.io/veyselbalck/minicuzdan:sha-ffb263e
+          image: ghcr.io/veyselbalck/minicuzdan:sha-4c5d8a6
           command: ["python", "manage.py", "migrate", "--noinput"]
           envFrom:
             - configMapRef: { name: minicuzdan-config }
