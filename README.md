@@ -24,6 +24,8 @@ Her push'ta GitHub Actions testleri gerçek bir PostgreSQL servisine karşı ça
 ### CD (GitOps)
 Kubernetes'teki uygulama Argo CD ile yönetilir. Argo CD, GitHub'daki `k8s/` klasörünü izler ve cluster'ı ona eşitler: sürüm yayınlamak image etiketini değiştiren bir commit, geri almak `git revert`'tür. Cluster'da elle yapılan değişiklikler (ör. `kubectl scale`) birkaç saniye içinde git'teki hale döndürülür. Migration bir sync hook'u olarak her senkronizasyonda veritabanından sonra, uygulamadan önce çalışır; başarısız olursa yeni sürüm yayınlanmaz. Yayınlama, geri alma ve kendiliğinden düzeltme ayrı ayrı denenmiştir; rolling update sırasında hazır pod sayısı 2'nin altına düşmemiştir.
 
+Uygulamanın yanında iki Application daha vardır: izleme manifestleri (ServiceMonitor, alarm kuralları, Telegram yönlendirmesi, Grafana paneli) ve cert-manager'ın iç CA zinciri. Bir alarm eşiğini değiştirmek de böylece bir commit'tir. CA zincirinde otomatik silme (`prune`) bilerek kapalıdır: git'ten kaldırılan bir issuer silinmez, `OutOfSync` olarak görünür ve karar insana bırakılır.
+
 ![Argo CD: minicuzdan uygulama ağacı](docs/img/argocd-app-tree.png)
 *Argo CD, `main` dalındaki commit'e (7087ddf) göre `Synced` ve `Healthy`. Ağaçta git'ten gelen kaynaklar ve Kubernetes'in onlardan ürettikleri (ReplicaSet, pod, PVC) görünür; çapa simgeli `migrate` Job'ı sync hook'udur. Eski ReplicaSet'ler `kubectl rollout undo` için saklanır.*
 
@@ -176,7 +178,6 @@ kubectl -n minicuzdan create secret generic minicuzdan-secrets \
 helm repo add jetstack https://charts.jetstack.io
 helm upgrade --install cert-manager jetstack/cert-manager --version v1.21.3 \
   -n cert-manager --create-namespace -f k8s/cert-manager/values.yaml --wait
-kubectl apply -f k8s/cert-manager/issuers.yaml
 ```
 </details>
 
@@ -187,8 +188,8 @@ kubectl apply -f k8s/cert-manager/issuers.yaml
 helm repo add argo https://argoproj.github.io/argo-helm
 helm upgrade --install argocd argo/argo-cd --version 10.20.4 \
   -n argocd --create-namespace -f k8s/argocd/values.yaml --wait
-# Bundan sonra k8s/*.yaml dosyalarını Argo CD uygular (db → migrate → app, Ingress):
-kubectl apply -f k8s/argocd/app-minicuzdan.yaml
+# Bundan sonra manifestleri Argo CD uygular: iç CA zinciri ve k8s/*.yaml (db → migrate → app, Ingress)
+kubectl apply -f k8s/argocd/app-cert-manager-issuers.yaml -f k8s/argocd/app-minicuzdan.yaml
 kubectl -n argocd wait --for=jsonpath='{.status.health.status}'=Healthy application/minicuzdan --timeout=300s
 kubectl -n minicuzdan wait --for=condition=Ready certificate/minicuzdan-tls --timeout=60s
 sleep 10   # ingress-nginx'in yeni Secret'ı yüklemesi birkaç saniye sürer
@@ -211,8 +212,8 @@ helm upgrade --install kps prometheus-community/kube-prometheus-stack \
   -n monitoring --create-namespace -f k8s/monitoring/values.yaml --wait
 # Telegram bot token'ı (BotFather'dan alınır) repoda tutulmaz:
 kubectl -n minicuzdan create secret generic telegram-bot --from-literal=token="$TELEGRAM_BOT_TOKEN"
-kubectl apply -f k8s/monitoring/servicemonitor.yaml -f k8s/monitoring/alerts.yaml \
-  -f k8s/monitoring/alertmanagerconfig.yaml -f k8s/monitoring/dashboard.yaml
+# ServiceMonitor, alarm kuralları, Telegram yönlendirmesi ve panel Argo CD ile (values.yaml hariç):
+kubectl apply -f k8s/argocd/app-monitoring.yaml
 kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost:3000
 ```
 </details>
@@ -237,8 +238,8 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 ## Bilinen eksikler
 
 - Yeni image etiketini git'e yazmak elle bir commit (CI bunu otomatik yapmıyor). Sunucuda (VM) deploy manuel.
-- Helm ile kurulan araçlar (kube-prometheus-stack, cert-manager, Argo CD) ve `k8s/monitoring`, `k8s/cert-manager` altındaki manifestler henüz Argo CD'ye bağlı değil; `helm`/`kubectl` ile uygulanıyor.
-- Grafana ve kube-prometheus-stack bileşenlerinde bellek limiti tanımlı değil.
+- Helm ile kurulan araçların kendisi (kube-prometheus-stack, cert-manager, Argo CD) Argo CD'ye bağlı değil; sürüm yükseltmeleri `helm upgrade` ile yapılıyor. Bu araçlar için repodaki manifestler (izleme, iç CA) Argo CD ile yönetiliyor.
+- minikube'ün bellek sınırı (5,5 GiB) %87 dolu; yeni bir bileşen eklemeden önce kapasite artırılmalı.
 - Boş bir cluster'a Argo CD ile sıfırdan kurulum uçtan uca denenmedi.
 - Sunucudaki (VM) sertifika elle üretilmiş self-signed bir sertifika; yenilemesi manuel ve bitiş tarihi izlenmiyor.
 - Tek PostgreSQL instance; yedekler sunucu dışına kopyalanmıyor.
