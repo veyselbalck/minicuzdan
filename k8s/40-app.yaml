@@ -4,6 +4,8 @@ kind: Deployment
 metadata:
   name: app
   namespace: minicuzdan
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"   # migrate (dalga 1) bittikten sonra
 spec:
   replicas: 2
   selector:

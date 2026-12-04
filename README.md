@@ -21,6 +21,9 @@ Veritabanı her gece systemd timer ile `pg_dump` alınarak yedeklenir. Yedek ön
 ### CI
 Her push'ta GitHub Actions testleri gerçek bir PostgreSQL servisine karşı çalıştırır ve `manage.py check --deploy` ile güvenlik ayarlarını denetler. Testler geçerse image üretilir ve commit sha etiketiyle `ghcr.io`'ya yayınlanır. Paket yazma yetkisi yalnızca image job'una verilmiştir.
 
+### CD (GitOps)
+Kubernetes'teki uygulama Argo CD ile yönetilir. Argo CD, GitHub'daki `k8s/` klasörünü izler ve cluster'ı ona eşitler: sürüm yayınlamak image etiketini değiştiren bir commit, geri almak `git revert`'tür. Cluster'da elle yapılan değişiklikler (ör. `kubectl scale`) birkaç saniye içinde git'teki hale döndürülür. Migration bir sync hook'u olarak her senkronizasyonda veritabanından sonra, uygulamadan önce çalışır; başarısız olursa yeni sürüm yayınlanmaz. Yayınlama, geri alma ve kendiliğinden düzeltme ayrı ayrı denenmiştir; rolling update sırasında hazır pod sayısı 2'nin altına düşmemiştir.
+
 ### Kubernetes
 Uygulama minikube üzerinde 2 replika olarak, CPU ve bellek limitleriyle çalışır. Readiness probe `/health` üzerinden veritabanı erişimini, liveness probe ise yalnızca sürecin ayakta olduğunu kontrol eder. PostgreSQL kalıcı diskli bir StatefulSet, migration ayrı bir Job olarak çalışır; yapılandırma ConfigMap ve Secret ile, dış erişim Ingress ile sağlanır. Rolling update ve `kubectl rollout undo` ile geri alma test edilmiştir.
 
@@ -39,8 +42,8 @@ Uygulama istek sayısı, gecikme histogramı ve transfer sonuçlarına ait Prome
                     ┌──────────── GitHub ────────────┐
    git push ──────► │ Actions: test (Postgres) ─► build ─► ghcr.io/veyselbalck/minicuzdan:sha-xxxxxxx
                     └────────────────────────────────┘                         │ image çekilir
-                                                                               ▼
- Kubernetes (minikube)
+        k8s/*.yaml (git) ◄── izler ── Argo CD ── eşitler ──┐                     ▼
+ Kubernetes (minikube)                                     ▼
    Ingress (nginx, :443 TLS) ─► Service app ─► Deployment app ×2 ─► Service db ─► StatefulSet db-0 ─► PVC 1Gi
                                           ▲ :9100/metrics (yalnızca cluster içi)
                      Prometheus ──────────┘ ─► Grafana paneli
@@ -98,6 +101,8 @@ Kurallar buna göre düzeltildi: hazır pod alarmı yalnızca `namespace` ve `de
 - **Migration ayrı bir iş olarak çalışır** (Compose'ta servis, Kubernetes'te Job). Replikalar aynı anda şema değiştirmeye çalışmaz.
 - **Image etiketi `latest` değil, commit sha.** Çalışan sürüm izlenebilir ve geri alınabilir.
 - **Metrik etiketlerinde URL değil URL kalıbı** (`accounts/<int:pk>`). Her hesap için ayrı zaman serisi oluşmasının (yüksek kardinalite) önüne geçer.
+- **Migration'ın sırası sync dalgalarıyla belirlenir.** Veritabanı (dalga 0) → migration Job'ı (dalga 1) → uygulama (dalga 2); her dalga bir öncekinin sağlıklı olmasını bekler. Böylece yeni şema yeni koddan önce hazır olur. `PreSync` hook'u bilerek kullanılmadı: boş bir cluster'da veritabanı oluşmadan çalışır ve kurulum takılırdı.
+- **Elle yapılan değişiklikler geri alınır (self-heal).** Acil bir ölçeklendirme de git üzerinden yapılır; gerçek çözüm, replika sayısını HPA'ya bırakıp Argo CD'ye bu alanı yok saydırmaktır (projede HPA yok).
 - **Image bir kez derlenir (build once, deploy many).** Sunucu ve Kubernetes aynı CI image'ını çalıştırır. Sunucuda sürüm değiştirmek ve geri almak aynı işlemdir: `.env` içindeki `APP_IMAGE_TAG` değiştirilir, `docker compose pull app migrate && docker compose up -d` çalıştırılır. Etiket tanımlı değilse Compose başlamaz.
 - **Docker'ın yayınladığı portlar ufw'yi atlar** (iptables DNAT). Bu nedenle sunucuda yalnızca 443 yayınlanır, veritabanı portu açılmaz.
 - **Kubernetes'te iç CA, kısa ömürlü sertifika.** Kök sertifika 5 yıl, uygulama sertifikası 90 gün geçerli. Bir uygulama anahtarı sızarsa etkisi kısa sürer; sık yenileme ise ancak otomasyonla sürdürülebilir. `.local` alan adı internette doğrulanamadığı için Let's Encrypt kullanılamaz. Kurumsal bir ortamda kök anahtar cluster'da tutulmaz, Vault veya HSM'de saklanır ve cluster'a yalnızca bir ara CA verilir.
@@ -150,27 +155,38 @@ curl -k https://minicuzdan.local/health
 <summary>Kubernetes (minikube)</summary>
 
 ```bash
-minikube start --driver=docker --cpus=2 --memory=4096
+# 5,5 GB: kube-prometheus-stack + cert-manager + Argo CD birlikte 4 GB'a sığmıyor
+minikube start --driver=docker --cpus=2 --memory=5632
 minikube addons enable ingress
-kubectl apply -f k8s/00-namespace.yaml -f k8s/10-config.yaml
+kubectl apply -f k8s/00-namespace.yaml
+# Gizli bilgiler git'te değil; Argo CD bu Secret'a dokunmaz:
 kubectl -n minicuzdan create secret generic minicuzdan-secrets \
   --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 24)" \
   --from-literal=DJANGO_SECRET_KEY="$(openssl rand -base64 48)"
-kubectl apply -f k8s/20-postgres.yaml && kubectl -n minicuzdan rollout status statefulset/db
-kubectl apply -f k8s/30-migrate-job.yaml && kubectl -n minicuzdan wait --for=condition=complete job/migrate
-kubectl apply -f k8s/40-app.yaml && kubectl -n minicuzdan rollout status deployment/app
 ```
 </details>
 
 <details>
-<summary>Ingress TLS (cert-manager)</summary>
+<summary>cert-manager ve iç CA</summary>
 
 ```bash
 helm repo add jetstack https://charts.jetstack.io
 helm upgrade --install cert-manager jetstack/cert-manager --version v1.21.3 \
   -n cert-manager --create-namespace -f k8s/cert-manager/values.yaml --wait
 kubectl apply -f k8s/cert-manager/issuers.yaml
-kubectl apply -f k8s/50-ingress.yaml
+```
+</details>
+
+<details>
+<summary>Argo CD ve uygulama</summary>
+
+```bash
+helm repo add argo https://argoproj.github.io/argo-helm
+helm upgrade --install argocd argo/argo-cd --version 10.20.4 \
+  -n argocd --create-namespace -f k8s/argocd/values.yaml --wait
+# Bundan sonra k8s/*.yaml dosyalarını Argo CD uygular (db → migrate → app, Ingress):
+kubectl apply -f k8s/argocd/app-minicuzdan.yaml
+kubectl -n argocd wait --for=jsonpath='{.status.health.status}'=Healthy application/minicuzdan --timeout=300s
 kubectl -n minicuzdan wait --for=condition=Ready certificate/minicuzdan-tls --timeout=60s
 sleep 10   # ingress-nginx'in yeni Secret'ı yüklemesi birkaç saniye sürer
 # İstemcinin güveneceği kök sertifika (yalnızca açık kısmı):
@@ -178,6 +194,9 @@ kubectl -n cert-manager get secret minicuzdan-ca -o jsonpath='{.data.ca\.crt}' |
 curl -sS --resolve minicuzdan.k8s.local:443:$(minikube ip) --cacert ~/minicuzdan-ca.crt \
   https://minicuzdan.k8s.local/health
 ```
+
+Yeni sürüm: `k8s/30-migrate-job.yaml` ve `k8s/40-app.yaml` içindeki image etiketi değiştirilip push edilir. Geri alma: `git revert`. Argo CD git'i yaklaşık 3 dakikada bir kontrol eder; hemen kontrol ettirmek için:
+`kubectl -n argocd annotate application minicuzdan argocd.argoproj.io/refresh=normal --overwrite`
 </details>
 
 <details>
@@ -189,7 +208,8 @@ helm upgrade --install kps prometheus-community/kube-prometheus-stack \
   -n monitoring --create-namespace -f k8s/monitoring/values.yaml --wait
 # Telegram bot token'ı (BotFather'dan alınır) repoda tutulmaz:
 kubectl -n minicuzdan create secret generic telegram-bot --from-literal=token="$TELEGRAM_BOT_TOKEN"
-kubectl apply -f k8s/monitoring/
+kubectl apply -f k8s/monitoring/servicemonitor.yaml -f k8s/monitoring/alerts.yaml \
+  -f k8s/monitoring/alertmanagerconfig.yaml -f k8s/monitoring/dashboard.yaml
 kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost:3000
 ```
 </details>
@@ -207,11 +227,16 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 | DB geri açıldıktan hemen sonra istekler hâlâ 503 dönüyordu. | Pod hazır olsa da Ingress endpoint listesinin güncellenmesinin birkaç saniye sürdüğü görüldü. | Toparlanma, readiness geçişi ve trafik dönüşü ayrı ayrı doğrulanarak raporlandı. |
 | Alertmanager kurulurken 5xx alarmının bildirime dönüşmeyeceği fark edildi. | Kuraldaki düz `sum()` bütün etiketleri siliyordu. `namespace` etiketi olmayan bir alarm, Alertmanager'ın namespace eşleşmesine uymaz ve kimseye gönderilmez. | `sum by (namespace)` ile etiket korundu; ilk tatbikatta 5xx alarmı Telegram'a ulaştı. |
 | cert-manager sertifikayı hazır bildirdikten hemen sonra curl `self-signed certificate` hatası verdi. | `openssl s_client` ile sunulan sertifikaya bakıldı; birkaç saniye sonra issuer `minicuzdan Root CA` idi. ingress-nginx yeni Secret'ı yükleyene kadar kendi varsayılan sertifikasını sunmuştu. | Kod değişikliği gerekmedi; doğrulama adımlarına kısa bir bekleme eklendi. Secret silinip yeniden üretildiğinde seri numarasının değiştiği ve servisin kesintisiz yanıt verdiği görüldü. |
+| Argo CD'ye geçerken migration Job'ının uygulamadan eski bir image'la (`sha-ffb263e`) kaldığı görüldü. | Job elle yönetiliyordu ve değiştirilemez olduğu için image güncellemelerinde atlanmıştı; yeni bir migration Kubernetes'te hiç çalışmayacaktı. | Job aynı image'a alındı ve her sync'te yeniden çalışan bir Argo CD hook'u yapıldı. |
+| Argo CD kurulmadan önce minikube'de `free` 7,8 GB, Kubernetes ise bellek isteklerini %16 gösteriyordu. | `docker stats` ile gerçek sınırın 4 GiB ve kullanımın %89 olduğu görüldü: container içindeki `free` cgroup sınırını değil host'u gösterir. Pod bazında ölçümde Grafana'nın limitsiz 655 MiB kullandığı bulundu. | minikube container'ının sınırı `docker update` ile 5,5 GiB'a çıkarıldı; Argo CD her bileşeni için requests/limits ile kuruldu. |
 | 5xx alarmı, kesinti bittikten sonra tetiklendi. | Hataların kubelet'in `/health` kontrollerinden geldiği, 5 dakikalık `rate` penceresinin kesinti sonrasında da hataları içerdiği görüldü. | 5xx oranı `/health` hariç hesaplanıyor; tatbikat tekrarlanarak doğrulandı. |
 
 ## Bilinen eksikler
 
-- CD yok; sürüm değişikliği manuel.
+- Yeni image etiketini git'e yazmak elle bir commit (CI bunu otomatik yapmıyor). Sunucuda (VM) deploy manuel.
+- Helm ile kurulan araçlar (kube-prometheus-stack, cert-manager, Argo CD) ve `k8s/monitoring`, `k8s/cert-manager` altındaki manifestler henüz Argo CD'ye bağlı değil; `helm`/`kubectl` ile uygulanıyor.
+- Grafana ve kube-prometheus-stack bileşenlerinde bellek limiti tanımlı değil.
+- Boş bir cluster'a Argo CD ile sıfırdan kurulum uçtan uca denenmedi.
 - Sunucudaki (VM) sertifika elle üretilmiş self-signed bir sertifika; yenilemesi manuel ve bitiş tarihi izlenmiyor.
 - Tek PostgreSQL instance; yedekler sunucu dışına kopyalanmıyor.
 
