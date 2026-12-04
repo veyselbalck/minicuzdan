@@ -7,6 +7,15 @@ crds:
   # helm uninstall CRD'leri silmesin: CRD silinirse ona ait bütün Certificate'lar da silinir.
   keep: true
 
+# Metrikler (sertifika bitiş zamanı vb.) Prometheus'a: ServiceMonitor oluştur.
+# honorLabels: metriğin kendi "namespace" etiketi (sertifikanın namespace'i) korunsun;
+# yoksa Prometheus onu exported_namespace yapar ve hedefin namespace'ini (cert-manager) yazar.
+prometheus:
+  enabled: true
+  servicemonitor:
+    enabled: true
+    honorLabels: true
+
 # Küçük bir minikube için düşük istekler (varsayılanlar zaten küçük, burada açıkça yazılı).
 resources:
   requests: {cpu: 10m, memory: 48Mi}

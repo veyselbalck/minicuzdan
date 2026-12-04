@@ -34,3 +34,24 @@ spec:
             severity: warning
           annotations:
             summary: "minicuzdan: isteklerin %5'ten fazlası 5xx dönüyor"
+        - alert: MinicuzdanSertifikaBitiyor
+          # cert-manager 30 gün kala yeniler; 14 gün kalmışsa yenileme 16 gündür başarısız demektir.
+          # "min by": metrik cert-manager pod'unun etiketlerini taşıyor (pod, instance), atılır.
+          expr: |
+            min by (namespace, name) (certmanager_certificate_expiration_timestamp_seconds{namespace="minicuzdan"})
+              - time() < 14 * 24 * 3600
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "minicuzdan: {{ $labels.name }} sertifikasının bitmesine {{ $value | humanizeDuration }} kaldı"
+            description: "Otomatik yenileme çalışmıyor. İlk bakılacak: kubectl -n minicuzdan describe certificate {{ $labels.name }} ve cert-manager logları."
+        - alert: MinicuzdanSertifikaHazirDegil
+          # Yenileme ya da ilk üretim başarısız (ör. CA Secret'ı silinmiş). Bitişi beklemeden haber verir.
+          expr: max by (namespace, name) (certmanager_certificate_ready_status{namespace="minicuzdan", condition="False"}) == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "minicuzdan: {{ $labels.name }} sertifikası hazır değil"
+            description: "kubectl -n minicuzdan describe certificate {{ $labels.name }}; Events bölümünde hata nedeni yazar."

@@ -26,6 +26,10 @@ Uygulama minikube üzerinde 2 replika olarak, CPU ve bellek limitleriyle çalı�
 
 Ingress yalnızca HTTPS sunar; HTTP istekleri 308 ile yönlendirilir. Sertifikayı cert-manager, cluster içindeki kendi kök CA'sıyla imzalar. Uygulama sertifikası 90 gün geçerlidir ve bitişine 30 gün kala kendiliğinden yenilenir. İstemciler `-k` kullanmadan, yalnızca kök sertifikaya güvenerek doğrulama yapar.
 
+Sertifikalar iki alarmla izlenir: bitişe 14 gün kalması (yenileme iki haftadır başarısız demektir) ve sertifikanın hazır olmaması. Alarm zinciri, eşiği 100 güne çeken geçici bir test kuralıyla Telegram'a kadar doğrulandı; test kuralı ardından silindi.
+
+![Sertifika alarmı testi](docs/img/telegram-cert-test.png)
+
 ### İzleme
 Uygulama istek sayısı, gecikme histogramı ve transfer sonuçlarına ait Prometheus metrikleri üretir; gunicorn'un çoklu worker yapısında metrikler birleştirilir. Prometheus ve Grafana kube-prometheus-stack (Helm) ile kurulur. Alarmlar Alertmanager üzerinden bir Telegram ekip grubuna gönderilir; sorun düzeldiğinde ayrıca çözüldü bildirimi gelir. ServiceMonitor, alarm kuralları, bildirim yönlendirmesi ve Grafana paneli repoda kod olarak tutulur; bot token'ı yalnızca Kubernetes Secret'ta bulunur.
 
@@ -208,8 +212,7 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 ## Bilinen eksikler
 
 - CD yok; sürüm değişikliği manuel.
-- Sunucudaki (VM) sertifika elle üretilmiş self-signed bir sertifika; yenilemesi manuel.
-- Sertifikaların bitiş tarihi için alarm yok.
+- Sunucudaki (VM) sertifika elle üretilmiş self-signed bir sertifika; yenilemesi manuel ve bitiş tarihi izlenmiyor.
 - Tek PostgreSQL instance; yedekler sunucu dışına kopyalanmıyor.
 
 **Yol haritası:** Ansible ile sunucu kurulumu (Ubuntu, Rocky Linux), disk doluluğu ve hatalı deploy tatbikatları.
