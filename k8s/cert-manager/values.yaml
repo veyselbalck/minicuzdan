@@ -1,0 +1,18 @@
+# cert-manager Helm değerleri. Kurulum:
+#   helm upgrade --install cert-manager jetstack/cert-manager --version v1.21.3 \
+#     -n cert-manager --create-namespace -f k8s/cert-manager/values.yaml --wait
+crds:
+  # Certificate, Issuer, ClusterIssuer gibi yeni nesne türlerini (CRD) chart kursun.
+  enabled: true
+  # helm uninstall CRD'leri silmesin: CRD silinirse ona ait bütün Certificate'lar da silinir.
+  keep: true
+
+# Küçük bir minikube için düşük istekler (varsayılanlar zaten küçük, burada açıkça yazılı).
+resources:
+  requests: {cpu: 10m, memory: 48Mi}
+webhook:
+  resources:
+    requests: {cpu: 10m, memory: 24Mi}
+cainjector:
+  resources:
+    requests: {cpu: 10m, memory: 48Mi}

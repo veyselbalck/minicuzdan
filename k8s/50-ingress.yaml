@@ -1,12 +1,23 @@
-# Ingress: cluster dışından gelen HTTP'yi host adına göre Service'e yönlendirir
+# Ingress: cluster dışından gelen isteği host adına göre Service'e yönlendirir
 # (VM'deki nginx reverse proxy'nin karşılığı). minikube'de: minikube addons enable ingress
+# TLS: cert-manager bu Ingress'i görür, minicuzdan-ca ile sertifika üretip
+# minicuzdan-tls Secret'ına yazar ve süresi dolmadan yeniler (k8s/cert-manager/).
+# tls tanımlı olunca ingress-nginx HTTP isteklerini HTTPS'e yönlendirir (308).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: minicuzdan
   namespace: minicuzdan
+  annotations:
+    cert-manager.io/cluster-issuer: minicuzdan-ca
+    cert-manager.io/duration: 2160h      # 90 gün
+    cert-manager.io/renew-before: 720h   # bitişe 30 gün kala yenile
 spec:
   ingressClassName: nginx
+  tls:
+    - hosts:
+        - minicuzdan.k8s.local
+      secretName: minicuzdan-tls
   rules:
     - host: minicuzdan.k8s.local
       http:

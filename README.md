@@ -24,6 +24,8 @@ Her push'ta GitHub Actions testleri gerçek bir PostgreSQL servisine karşı ça
 ### Kubernetes
 Uygulama minikube üzerinde 2 replika olarak, CPU ve bellek limitleriyle çalışır. Readiness probe `/health` üzerinden veritabanı erişimini, liveness probe ise yalnızca sürecin ayakta olduğunu kontrol eder. PostgreSQL kalıcı diskli bir StatefulSet, migration ayrı bir Job olarak çalışır; yapılandırma ConfigMap ve Secret ile, dış erişim Ingress ile sağlanır. Rolling update ve `kubectl rollout undo` ile geri alma test edilmiştir.
 
+Ingress yalnızca HTTPS sunar; HTTP istekleri 308 ile yönlendirilir. Sertifikayı cert-manager, cluster içindeki kendi kök CA'sıyla imzalar. Uygulama sertifikası 90 gün geçerlidir ve bitişine 30 gün kala kendiliğinden yenilenir. İstemciler `-k` kullanmadan, yalnızca kök sertifikaya güvenerek doğrulama yapar.
+
 ### İzleme
 Uygulama istek sayısı, gecikme histogramı ve transfer sonuçlarına ait Prometheus metrikleri üretir; gunicorn'un çoklu worker yapısında metrikler birleştirilir. Prometheus ve Grafana kube-prometheus-stack (Helm) ile kurulur. Alarmlar Alertmanager üzerinden bir Telegram ekip grubuna gönderilir; sorun düzeldiğinde ayrıca çözüldü bildirimi gelir. ServiceMonitor, alarm kuralları, bildirim yönlendirmesi ve Grafana paneli repoda kod olarak tutulur; bot token'ı yalnızca Kubernetes Secret'ta bulunur.
 
@@ -35,7 +37,7 @@ Uygulama istek sayısı, gecikme histogramı ve transfer sonuçlarına ait Prome
                     └────────────────────────────────┘                         │ image çekilir
                                                                                ▼
  Kubernetes (minikube)
-   Ingress (nginx) ─► Service app ─► Deployment app ×2 ─► Service db ─► StatefulSet db-0 ─► PVC 1Gi
+   Ingress (nginx, :443 TLS) ─► Service app ─► Deployment app ×2 ─► Service db ─► StatefulSet db-0 ─► PVC 1Gi
                                           ▲ :9100/metrics (yalnızca cluster içi)
                      Prometheus ──────────┘ ─► Grafana paneli
                          │ alarm kuralları
@@ -94,6 +96,7 @@ Kurallar buna göre düzeltildi: hazır pod alarmı yalnızca `namespace` ve `de
 - **Metrik etiketlerinde URL değil URL kalıbı** (`accounts/<int:pk>`). Her hesap için ayrı zaman serisi oluşmasının (yüksek kardinalite) önüne geçer.
 - **Image bir kez derlenir (build once, deploy many).** Sunucu ve Kubernetes aynı CI image'ını çalıştırır. Sunucuda sürüm değiştirmek ve geri almak aynı işlemdir: `.env` içindeki `APP_IMAGE_TAG` değiştirilir, `docker compose pull app migrate && docker compose up -d` çalıştırılır. Etiket tanımlı değilse Compose başlamaz.
 - **Docker'ın yayınladığı portlar ufw'yi atlar** (iptables DNAT). Bu nedenle sunucuda yalnızca 443 yayınlanır, veritabanı portu açılmaz.
+- **Kubernetes'te iç CA, kısa ömürlü sertifika.** Kök sertifika 5 yıl, uygulama sertifikası 90 gün geçerli. Bir uygulama anahtarı sızarsa etkisi kısa sürer; sık yenileme ise ancak otomasyonla sürdürülebilir. `.local` alan adı internette doğrulanamadığı için Let's Encrypt kullanılamaz. Kurumsal bir ortamda kök anahtar cluster'da tutulmaz, Vault veya HSM'de saklanır ve cluster'a yalnızca bir ara CA verilir.
 - **Metrikler ayrı portta (9100).** Uygulama portunda (8000) `/metrics` 404 döner; nginx ve Ingress yalnızca 8000'e yönlendirdiği için metrikler dışarıdan görünmez, Prometheus pod'a doğrudan bağlanır. Bir test bu davranışı korur.
 
 ## API
@@ -151,8 +154,25 @@ kubectl -n minicuzdan create secret generic minicuzdan-secrets \
   --from-literal=DJANGO_SECRET_KEY="$(openssl rand -base64 48)"
 kubectl apply -f k8s/20-postgres.yaml && kubectl -n minicuzdan rollout status statefulset/db
 kubectl apply -f k8s/30-migrate-job.yaml && kubectl -n minicuzdan wait --for=condition=complete job/migrate
-kubectl apply -f k8s/40-app.yaml -f k8s/50-ingress.yaml && kubectl -n minicuzdan rollout status deployment/app
-curl -sS --resolve minicuzdan.k8s.local:80:$(minikube ip) http://minicuzdan.k8s.local/health
+kubectl apply -f k8s/40-app.yaml && kubectl -n minicuzdan rollout status deployment/app
+```
+</details>
+
+<details>
+<summary>Ingress TLS (cert-manager)</summary>
+
+```bash
+helm repo add jetstack https://charts.jetstack.io
+helm upgrade --install cert-manager jetstack/cert-manager --version v1.21.3 \
+  -n cert-manager --create-namespace -f k8s/cert-manager/values.yaml --wait
+kubectl apply -f k8s/cert-manager/issuers.yaml
+kubectl apply -f k8s/50-ingress.yaml
+kubectl -n minicuzdan wait --for=condition=Ready certificate/minicuzdan-tls --timeout=60s
+sleep 10   # ingress-nginx'in yeni Secret'ı yüklemesi birkaç saniye sürer
+# İstemcinin güveneceği kök sertifika (yalnızca açık kısmı):
+kubectl -n cert-manager get secret minicuzdan-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > ~/minicuzdan-ca.crt
+curl -sS --resolve minicuzdan.k8s.local:443:$(minikube ip) --cacert ~/minicuzdan-ca.crt \
+  https://minicuzdan.k8s.local/health
 ```
 </details>
 
@@ -182,12 +202,14 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 | Kubernetes'e `apply` sırasında `etcdserver: request timed out` hatası alındı. | Cluster yeni açılmıştı; Service'in yine de güncellendiği `kubectl get svc` ile görüldü. Zaman aşımı, işlemin olmadığı anlamına gelmiyordu. | `apply` idempotent olduğu için tekrar çalıştırıldı, `unchanged` sonucuyla doğrulandı. |
 | DB geri açıldıktan hemen sonra istekler hâlâ 503 dönüyordu. | Pod hazır olsa da Ingress endpoint listesinin güncellenmesinin birkaç saniye sürdüğü görüldü. | Toparlanma, readiness geçişi ve trafik dönüşü ayrı ayrı doğrulanarak raporlandı. |
 | Alertmanager kurulurken 5xx alarmının bildirime dönüşmeyeceği fark edildi. | Kuraldaki düz `sum()` bütün etiketleri siliyordu. `namespace` etiketi olmayan bir alarm, Alertmanager'ın namespace eşleşmesine uymaz ve kimseye gönderilmez. | `sum by (namespace)` ile etiket korundu; ilk tatbikatta 5xx alarmı Telegram'a ulaştı. |
+| cert-manager sertifikayı hazır bildirdikten hemen sonra curl `self-signed certificate` hatası verdi. | `openssl s_client` ile sunulan sertifikaya bakıldı; birkaç saniye sonra issuer `minicuzdan Root CA` idi. ingress-nginx yeni Secret'ı yükleyene kadar kendi varsayılan sertifikasını sunmuştu. | Kod değişikliği gerekmedi; doğrulama adımlarına kısa bir bekleme eklendi. Secret silinip yeniden üretildiğinde seri numarasının değiştiği ve servisin kesintisiz yanıt verdiği görüldü. |
 | 5xx alarmı, kesinti bittikten sonra tetiklendi. | Hataların kubelet'in `/health` kontrollerinden geldiği, 5 dakikalık `rate` penceresinin kesinti sonrasında da hataları içerdiği görüldü. | 5xx oranı `/health` hariç hesaplanıyor; tatbikat tekrarlanarak doğrulandı. |
 
 ## Bilinen eksikler
 
 - CD yok; sürüm değişikliği manuel.
-- Self-signed sertifika; Kubernetes Ingress'te TLS yok.
+- Sunucudaki (VM) sertifika elle üretilmiş self-signed bir sertifika; yenilemesi manuel.
+- Sertifikaların bitiş tarihi için alarm yok.
 - Tek PostgreSQL instance; yedekler sunucu dışına kopyalanmıyor.
 
 **Yol haritası:** Ansible ile sunucu kurulumu (Ubuntu, Rocky Linux), disk doluluğu ve hatalı deploy tatbikatları.

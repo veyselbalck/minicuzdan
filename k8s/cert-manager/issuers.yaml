@@ -1,0 +1,40 @@
+# Kendi iç CA'mız (şirket iç ağlarındaki yöntem). Zincir:
+#   selfsigned-bootstrap  ──imzalar──►  minicuzdan-ca (kök sertifika, Secret)
+#   minicuzdan-ca (ClusterIssuer)  ──imzalar──►  minicuzdan.k8s.local sertifikası (Ingress)
+# Tarayıcı/curl yalnızca kök sertifikaya güvenirse altındaki her sertifikaya güvenir.
+
+# 1) Sadece kök sertifikayı üretmek için: kendi kendini imzalayan issuer.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned-bootstrap
+spec:
+  selfSigned: {}
+---
+# 2) Kök (CA) sertifika. isCA: başka sertifikaları imzalayabilir.
+# ClusterIssuer'ın CA Secret'ı cert-manager'ın kendi namespace'inde durmalı.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: minicuzdan-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: minicuzdan Root CA
+  secretName: minicuzdan-ca
+  duration: 43800h        # 5 yıl: kök uzun ömürlü, altındakiler kısa
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: selfsigned-bootstrap
+    kind: ClusterIssuer
+---
+# 3) Uygulama sertifikalarını imzalayan issuer: anahtarı 2. adımdaki Secret'tan alır.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: minicuzdan-ca
+spec:
+  ca:
+    secretName: minicuzdan-ca
