@@ -1,0 +1,23 @@
+# İzleme manifestleri: ServiceMonitor, alarm kuralları, Alertmanager yönlendirmesi, Grafana paneli.
+# values.yaml bir Kubernetes nesnesi değil (Helm değerleri), hariç tutulur.
+# Bir alarm kuralını değiştirmek de artık bir commit: kim, ne zaman, neden git geçmişinde.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: minicuzdan-monitoring
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/veyselbalck/minicuzdan.git
+    targetRevision: main
+    path: k8s/monitoring
+    directory:
+      exclude: values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: minicuzdan
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

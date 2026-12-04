@@ -28,7 +28,14 @@ prometheus:
 
 grafana:
   # Şifreyi chart rastgele üretir ve Secret'ta tutar (koda yazmıyoruz)
+  # Limitsizken ölçüm: ~655 MiB. Limit, bir bellek sızıntısının bütün node'u boğmasını engeller.
+  resources:
+    requests: { cpu: 50m, memory: 256Mi }
+    limits: { memory: 1Gi }
   sidecar:
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { memory: 128Mi }
     dashboards:
       enabled: true
       label: grafana_dashboard

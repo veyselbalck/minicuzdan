@@ -1,0 +1,24 @@
+# cert-manager'ın iç CA zinciri: bootstrap ClusterIssuer → kök CA sertifikası → CA ClusterIssuer.
+# values.yaml Helm değerleri, hariç tutulur (cert-manager'ın kendisi Helm ile kurulu).
+# prune KAPALI: kök CA'nın yanlışlıkla silinmesi bütün sertifikaları etkiler; git'ten kaldırılan
+# bir issuer otomatik silinmez, Argo CD yalnızca "OutOfSync" gösterir ve insan karar verir.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cert-manager-issuers
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/veyselbalck/minicuzdan.git
+    targetRevision: main
+    path: k8s/cert-manager
+    directory:
+      exclude: values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cert-manager
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
