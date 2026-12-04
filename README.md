@@ -24,6 +24,9 @@ Her push'ta GitHub Actions testleri gerçek bir PostgreSQL servisine karşı ça
 ### CD (GitOps)
 Kubernetes'teki uygulama Argo CD ile yönetilir. Argo CD, GitHub'daki `k8s/` klasörünü izler ve cluster'ı ona eşitler: sürüm yayınlamak image etiketini değiştiren bir commit, geri almak `git revert`'tür. Cluster'da elle yapılan değişiklikler (ör. `kubectl scale`) birkaç saniye içinde git'teki hale döndürülür. Migration bir sync hook'u olarak her senkronizasyonda veritabanından sonra, uygulamadan önce çalışır; başarısız olursa yeni sürüm yayınlanmaz. Yayınlama, geri alma ve kendiliğinden düzeltme ayrı ayrı denenmiştir; rolling update sırasında hazır pod sayısı 2'nin altına düşmemiştir.
 
+![Argo CD: minicuzdan uygulama ağacı](docs/img/argocd-app-tree.png)
+*Argo CD, `main` dalındaki commit'e (7087ddf) göre `Synced` ve `Healthy`. Ağaçta git'ten gelen kaynaklar ve Kubernetes'in onlardan ürettikleri (ReplicaSet, pod, PVC) görünür; çapa simgeli `migrate` Job'ı sync hook'udur. Eski ReplicaSet'ler `kubectl rollout undo` için saklanır.*
+
 ### Kubernetes
 Uygulama minikube üzerinde 2 replika olarak, CPU ve bellek limitleriyle çalışır. Readiness probe `/health` üzerinden veritabanı erişimini, liveness probe ise yalnızca sürecin ayakta olduğunu kontrol eder. PostgreSQL kalıcı diskli bir StatefulSet, migration ayrı bir Job olarak çalışır; yapılandırma ConfigMap ve Secret ile, dış erişim Ingress ile sağlanır. Rolling update ve `kubectl rollout undo` ile geri alma test edilmiştir.
 
