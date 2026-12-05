@@ -1,6 +1,6 @@
 # minicuzdan
 
-Hesap açma, bakiye sorgulama ve para transferi sunan bir cüzdan API'si ile bu servisi çalıştıran altyapı. Proje; container'laştırma, Linux sunucuya dağıtım, yapılandırma yönetimi, yedekleme, CI, Kubernetes, izleme ve olay yönetimini uçtan uca kapsayan kişisel bir laboratuvar çalışmasıdır.
+Hesap açma, bakiye sorgulama ve para transferi sunan bir cüzdan API'si ile bu servisi çalıştıran altyapı. Proje; container'laştırma, Linux sunucuya dağıtım, yapılandırma yönetimi, AWS S3'e yedekleme, CI, Kubernetes, izleme ve olay yönetimini uçtan uca kapsayan kişisel bir laboratuvar çalışmasıdır.
 
 ![Grafana paneli](docs/img/grafana-normal.png)
 
@@ -22,6 +22,10 @@ Her değişiklik önce `--check --diff` ile kuru çalıştırılır; ikinci çal
 
 ### Yedekleme
 Veritabanı her gece systemd timer ile `pg_dump` alınarak yedeklenir. Yedek önce geçici dosyaya yazılır, `pg_restore --list` ile doğrulanır ve ardından atomik olarak yeniden adlandırılır; böylece yarım kalan bir dosya geçerli yedek gibi görünmez. 7 günden eski yedekler silinir. Yedekler ayrı bir veritabanına geri yüklenerek test edilmiştir.
+
+Doğrulanan yedek aynı iş içinde AWS S3'e (eu-north-1) kopyalanır; sunucunun diski kaybedilse de yedek sunucu dışında kalır. Sunucudaki IAM kullanıcısının tek yetkisi bucket'ın `postgres/` önekine dosya yazmaktır: yedekleri listeleyemez, okuyamaz, silemez. Sunucu ele geçirilse bile eski yedekler sızdırılamaz ve fidye yazılımının ilk hedefi olan yedek silme mümkün olmaz. Bu sınırlar negatif testlerle doğrulanmıştır (listeleme, okuma, silme ve HTTP üzerinden yükleme reddedilir). Saklama süresini sunucu değil S3 yönetir: lifecycle kuralı yedekleri 30 gün sonra siler, versioning sayesinde üzerine yazılan ya da silinen bir dosya 7 gün daha geri alınabilir. Bucket herkese kapalıdır, diskte şifrelenir ve HTTPS dışındaki istekleri reddeder. Bucket ve IAM kuralları `aws/` klasöründe tutulur.
+
+Geri yükleme felaket senaryosuna göre denenmiştir: en son yedek, yönetici oturumuyla S3'ten başka bir makineye indirildi, aynı ana sürümdeki geçici bir PostgreSQL'e yüklendi ve bakiyeler sunucudakiyle karşılaştırıldı. Tatbikatın ardından geçici veritabanı ve indirilen dosya silindi.
 
 ### CI
 Her push'ta GitHub Actions testleri gerçek bir PostgreSQL servisine karşı çalıştırır ve `manage.py check --deploy` ile güvenlik ayarlarını denetler. Testler geçerse image üretilir ve commit sha etiketiyle `ghcr.io`'ya yayınlanır. Paket yazma yetkisi yalnızca image job'una verilmiştir.
@@ -64,6 +68,9 @@ Uygulama istek sayısı, gecikme histogramı ve transfer sonuçlarına ait Prome
  Sunucu (Hyper-V VM, 192.168.50.10)
    ufw 22/443 ─► nginx :443 TLS ─► app (gunicorn) ─► postgres (volume)   ← systemd: minicuzdan.service
                                                     └─ pg_dump her gece ← systemd: minicuzdan-backup.timer
+                                                         │ yerel kopya 7 gün
+                                                         ▼ HTTPS, yalnızca s3:PutObject
+                                                    AWS S3 (eu-north-1): versioning, lifecycle 30 gün
 
  Ansible (WSL) ── SSH ──► Ubuntu VM (192.168.50.10) + Rocky Linux VM (192.168.50.11)
                           baseline: sshd, ufw | firewalld, otomatik güvenlik güncellemeleri, UTC
@@ -123,6 +130,8 @@ Kurallar buna göre düzeltildi: hazır pod alarmı yalnızca `namespace` ve `de
 - **Sunucular UTC'de çalışır.** Farklı sunucuların logları aynı saatle karşılaştırılabilir; yerel saat yalnızca gösterimde (Grafana) kullanılır.
 - **Güvenlik duvarında yalnızca gerekli servisler.** Rocky Linux'un varsayılan olarak izin verdiği `cockpit` ve `dhcpv6-client` kapatılır; kullanılmayan servis kurulmaz, kurulu olsa bile güvenlik duvarına güvenilmez (savunma derinliği).
 - **Kubernetes'te iç CA, kısa ömürlü sertifika.** Kök sertifika 5 yıl, uygulama sertifikası 90 gün geçerli. Bir uygulama anahtarı sızarsa etkisi kısa sürer; sık yenileme ise ancak otomasyonla sürdürülebilir. `.local` alan adı internette doğrulanamadığı için Let's Encrypt kullanılamaz. Kurumsal bir ortamda kök anahtar cluster'da tutulmaz, Vault veya HSM'de saklanır ve cluster'a yalnızca bir ara CA verilir.
+- **Yedeği yazan kimlik okuyamaz (görevler ayrılığı).** Sunucu yalnızca yükler; geri yükleme nadir ve kritik bir iş olduğu için insan kararıyla, ayrı ve daha yetkili bir kimlikle yapılır.
+- **Yönetim için kalıcı erişim anahtarı yok.** Yönetici işlemleri `aws login` ile alınan, kendiliğinden yenilenen geçici kimlikle yapılır. Tek kalıcı anahtar sunucudaki yükleme kullanıcısınındır; oluşturulurken ekrana basılmadan SSH üzerinden doğrudan sunucuya aktarıldı ve yalnızca `deploy` kullanıcısının okuyabileceği bir dosyada durur.
 - **Metrikler ayrı portta (9100).** Uygulama portunda (8000) `/metrics` 404 döner; nginx ve Ingress yalnızca 8000'e yönlendirdiği için metrikler dışarıdan görünmez, Prometheus pod'a doğrudan bağlanır. Bir test bu davranışı korur.
 
 ## API
@@ -165,6 +174,27 @@ git pull
 sed -i 's/^APP_IMAGE_TAG=.*/APP_IMAGE_TAG=sha-xxxxxxx/' .env
 docker compose pull app migrate && docker compose up -d
 curl -k https://minicuzdan.local/health
+```
+</details>
+
+<details>
+<summary>Off-site yedek (AWS S3)</summary>
+
+```bash
+# Yönetici makinesi, geçici kimlik: aws login
+BUCKET=minicuzdan-backup-xxxxxx
+aws s3api create-bucket --bucket "$BUCKET" --region eu-north-1 --create-bucket-configuration LocationConstraint=eu-north-1
+aws s3api put-bucket-versioning --bucket "$BUCKET" --versioning-configuration Status=Enabled
+aws s3api put-bucket-lifecycle-configuration --bucket "$BUCKET" --lifecycle-configuration file://aws/s3-lifecycle.json
+aws s3api put-bucket-policy --bucket "$BUCKET" --policy "$(sed "s/__BUCKET__/$BUCKET/g" aws/s3-bucket-policy.json)"
+aws iam create-user --user-name minicuzdan-backup-uploader
+aws iam put-user-policy --user-name minicuzdan-backup-uploader --policy-name s3-sadece-yukle \
+  --policy-document "$(sed "s/__BUCKET__/$BUCKET/g" aws/iam-backup-uploader-policy.json)"
+# Anahtar ekrana basılmadan sunucuya; orada /home/deploy/.aws/credentials (600) olarak yerleştirilir
+aws iam create-access-key --user-name minicuzdan-backup-uploader \
+  --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text | ssh <sunucu> '...'
+# Sunucuda: .env içine S3_BUCKET=$BUCKET, ardından
+sudo systemctl start minicuzdan-backup.service && journalctl -u minicuzdan-backup.service -n 5
 ```
 </details>
 
@@ -260,6 +290,7 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 | Argo CD kurulmadan önce minikube'de `free` 7,8 GB, Kubernetes ise bellek isteklerini %16 gösteriyordu. | `docker stats` ile gerçek sınırın 4 GiB ve kullanımın %89 olduğu görüldü: container içindeki `free` cgroup sınırını değil host'u gösterir. Pod bazında ölçümde Grafana'nın limitsiz 655 MiB kullandığı bulundu. | minikube container'ının sınırı `docker update` ile 5,5 GiB'a çıkarıldı; Argo CD her bileşeni için requests/limits ile kuruldu. |
 | 5xx alarmı, kesinti bittikten sonra tetiklendi. | Hataların kubelet'in `/health` kontrollerinden geldiği, 5 dakikalık `rate` penceresinin kesinti sonrasında da hataları içerdiği görüldü. | 5xx oranı `/health` hariç hesaplanıyor; tatbikat tekrarlanarak doğrulandı. |
 | Ansible'ı çalıştıran makineden (WSL) Ubuntu sunucusuna SSH zaman aşımına uğruyordu; aynı ağdaki Rocky sunucusuna ise erişilebiliyordu. | Önce Windows'un iki sanal ağ arasında paket yönlendirmediği (`Forwarding: Disabled`) bulundu ve yalnızca bu iki arayüzde açıldı. Ubuntu'ya erişim yine olmayınca sunucuda `ip route get 172.18.144.1` ile cevapların `eth0` yerine Docker köprüsüne gittiği görüldü: Compose ağı (`172.18.0.0/16`) WSL ağını (`172.18.144.0/20`) kapsıyordu. | Docker'ın adres havuzu `daemon.json` ile `10.200.0.0/16` aralığına alındı, ağlar planlı kısa bir kesintiyle yeniden oluşturuldu. Ayar Ansible şablonuna eklendi; ilk çalıştırmada sunucudaki dosyayla birebir aynı çıktı (`ok`). |
+| Yedek scriptine S3 adımı eklendikten sonra `git diff`'te içerikten başka bir değişiklik daha vardı: `old mode 100755 → new mode 100644`. | Dosya Windows tarafından (WSL dosya sistemi üzerinden) düzenlenmiş, çalıştırma izni düşmüştü. Bu haliyle sunucuya gitseydi systemd scripti çalıştıramayacak (`203/EXEC`) ve gece yedeği alınmayacaktı. | `chmod +x` ile izin geri verildi, `git diff --summary` boş çıktı. Commit öncesi diff okumanın neden gerekli olduğunun somut örneği. |
 
 ## Bilinen eksikler
 
@@ -268,9 +299,11 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 - minikube'ün bellek sınırı (5,5 GiB) %87 dolu; yeni bir bileşen eklemeden önce kapasite artırılmalı.
 - Boş bir cluster'a Argo CD ile sıfırdan kurulum uçtan uca denenmedi.
 - Sunucudaki (VM) sertifika elle üretilmiş self-signed bir sertifika; yenilemesi manuel ve bitiş tarihi izlenmiyor.
-- Tek PostgreSQL instance; yedekler sunucu dışına kopyalanmıyor.
-- Ansible sunucuların taban ayarlarını ve Docker daemon ayarını yönetiyor. Docker kurulumu, `deploy` kullanıcısı, uygulama servisi ve yedek timer'ı elle kurulmuştu ve henüz playbook'ta değil; boş bir sunucunun baştan sona Ansible ile kurulması denenmedi.
+- Tek PostgreSQL instance ve günlük `pg_dump`: kurtarma noktası hedefi (RPO) 24 saat. Production için WAL arşivleme ile zamana göre geri dönüş (PITR) ve replika gerekir. Yeni bir sunucuda baştan geri yükleme süresi (RTO) uçtan uca ölçülmedi.
+- Sunucu (VM) izlenmiyor; gece yedeğinin ya da S3 kopyasının başarısız olması bir alarm üretmiyor, yalnızca `systemctl --failed` ve journal'da görünüyor.
+- S3 yükleme kullanıcısının erişim anahtarı kalıcı ve rotasyonu elle. Sunucu AWS dışında olduğu için rol kullanılamadı; IAM Roles Anywhere ile sertifikaya dayalı geçici kimlik değerlendirilmedi. Yedekler Object Lock ile değiştirilemez (WORM) hale getirilmedi.
+- Ansible sunucuların taban ayarlarını ve Docker daemon ayarını yönetiyor. Docker ve AWS CLI kurulumu, `deploy` kullanıcısı, uygulama servisi ve yedek timer'ı elle kurulmuştu ve henüz playbook'ta değil; boş bir sunucunun baştan sona Ansible ile kurulması denenmedi.
 - Otomatik güvenlik güncellemeleri kernel güncellemesinden sonra sunucuyu yeniden başlatmaz. Yeniden başlatma gerekip gerekmediğinin izlenmesi (`/var/run/reboot-required`, `dnf needs-restarting -r`) ve planlı yeniden başlatma henüz yok.
 - Windows'ta WSL ile sunucu ağı arasındaki yönlendirme ayarı kalıcı hale getirilmedi; Windows yeniden başladıktan sonra tekrar açılması gerekebilir.
 
-**Yol haritası:** Yedeklerin sunucu dışına (S3) kopyalanması, disk doluluğu ve hatalı deploy tatbikatları.
+**Yol haritası:** Disk doluluğu ve hatalı deploy tatbikatları, sunucu izleme ve yedek başarısızlığı alarmı.
