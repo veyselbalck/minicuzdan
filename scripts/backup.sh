@@ -27,3 +27,16 @@ echo "yedek tamam: $TARGET ($(du -h "$TARGET" | cut -f1))"
 
 # Saklama: RETENTION_DAYS günden eski yedekleri sil (disk dolmasın)
 find "$BACKUP_DIR" -name 'minicuzdan-*.dump' -type f -mtime +"$RETENTION_DAYS" -print -delete
+
+# Off-site kopya: VM'in diski giderse yerel yedek de gider. S3_BUCKET tanımlıysa kopyayı S3'e gönder.
+# Bucket adı .env'den okunur (repoya girmez). Kimlik: ~deploy/.aws/credentials, sadece postgres/ altına
+# PutObject yetkili IAM kullanıcısı; okuyamaz, listeleyemez, silemez. S3'te saklamayı lifecycle kuralı yönetir.
+# Yükleme başarısız olursa script hata koduyla biter -> systemd servisi "failed" görünür (yerel yedek yine durur).
+S3_BUCKET="${S3_BUCKET:-$(grep -E '^S3_BUCKET=' .env | cut -d= -f2- || true)}"
+if [ -n "$S3_BUCKET" ]; then
+  KEY="postgres/$(basename "$TARGET")"
+  aws s3 cp "$TARGET" "s3://$S3_BUCKET/$KEY" --only-show-errors
+  echo "off-site tamam: s3://$S3_BUCKET/$KEY"
+else
+  echo "UYARI: S3_BUCKET tanımlı değil, off-site kopya atlandı" >&2
+fi
