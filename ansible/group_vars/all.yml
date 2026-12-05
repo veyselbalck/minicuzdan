@@ -1,0 +1,9 @@
+---
+# Sunuculara girebilecek açık anahtarlar (açık anahtar gizli değildir)
+admin_user: veysel
+admin_ssh_keys:
+  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINehkxCwd+ZwkN3sC1qJ/pJuKlumAlIw6TzfmwnitUQH veysel-laptop"
+  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEyH55MIXCBEd8vXlr/isOP7bIGgv5MV3azE0Q44BsL7 ansible@veysel-wsl"
+
+# Sunucular UTC'de çalışır: farklı sunucuların logları aynı saatle karşılaştırılabilsin
+server_timezone: Etc/UTC

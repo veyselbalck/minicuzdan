@@ -1,0 +1,22 @@
+---
+# Sıra önemli: önce SSH izni, sonra varsayılan red. Ters olursa bağlantı kopar.
+- name: ufw - SSH izinli
+  community.general.ufw:
+    rule: allow
+    name: OpenSSH
+
+- name: ufw - sunucuya özel portlar izinli
+  community.general.ufw:
+    rule: allow
+    port: "{{ item.split('/')[0] }}"
+    proto: "{{ item.split('/')[1] }}"
+  loop: "{{ firewall_allowed_ports }}"
+
+- name: ufw - gelen trafik varsayılan olarak reddedilsin
+  community.general.ufw:
+    direction: incoming
+    policy: deny
+
+- name: ufw - etkin
+  community.general.ufw:
+    state: enabled

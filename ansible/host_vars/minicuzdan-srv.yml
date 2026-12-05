@@ -1,0 +1,4 @@
+---
+# minicuzdan HTTPS (nginx). SSH her sunucuda zaten açık.
+firewall_allowed_ports:
+  - 443/tcp

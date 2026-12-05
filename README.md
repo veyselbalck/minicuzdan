@@ -1,6 +1,6 @@
 # minicuzdan
 
-Hesap açma, bakiye sorgulama ve para transferi sunan bir cüzdan API'si ile bu servisi çalıştıran altyapı. Proje; container'laştırma, Linux sunucuya dağıtım, yedekleme, CI, Kubernetes, izleme ve olay yönetimini uçtan uca kapsayan kişisel bir laboratuvar çalışmasıdır.
+Hesap açma, bakiye sorgulama ve para transferi sunan bir cüzdan API'si ile bu servisi çalıştıran altyapı. Proje; container'laştırma, Linux sunucuya dağıtım, yapılandırma yönetimi, yedekleme, CI, Kubernetes, izleme ve olay yönetimini uçtan uca kapsayan kişisel bir laboratuvar çalışmasıdır.
 
 ![Grafana paneli](docs/img/grafana-normal.png)
 
@@ -14,6 +14,11 @@ Multi-stage Dockerfile ile son image yalnızca çalışma zamanı bağımlılık
 
 ### Sunucu
 Hyper-V üzerinde Ubuntu Server 24.04, ayrı bir NAT ağında sabit IP ile çalışır. SSH yalnızca anahtar ile erişilebilir, parola ve root girişi kapalıdır; ufw yalnızca 22 ve 443 portlarına izin verir. Servis, sudo yetkisi olmayan `deploy` kullanıcısıyla systemd altında çalışır ve önünde TLS sonlandıran nginx bulunur. Sunucu image derlemez; CI'ın test edip `ghcr.io`'ya yayınladığı image'ı commit sha etiketiyle çeker. Sunucudaki image digest'i registry'deki ile karşılaştırılarak aynı olduğu doğrulanmıştır.
+
+### Yapılandırma yönetimi (Ansible)
+Ubuntu Server 24.04 ve Rocky Linux 9 sunucuları tek bir Ansible playbook'uyla yönetilir. `baseline` rolü her sunucuya yetkili SSH anahtarlarını, parola ve root girişini kapatan sshd ayarını, güvenlik duvarını, UTC saat dilimini ve otomatik güvenlik güncellemelerini uygular. Dağıtım farkları (ufw / firewalld, unattended-upgrades / dnf-automatic, paket ve servis adları) `ansible_os_family` ile ayrılır. sshd ve Docker ayar dosyaları diske yazılmadan önce `sshd -t` ve `dockerd --validate` ile doğrulanır.
+
+Her değişiklik önce `--check --diff` ile kuru çalıştırılır; ikinci çalıştırmada iki sunucuda da `changed=0` alınarak playbook'un idempotent olduğu doğrulanmıştır. Docker'ı yeniden başlatmak uygulamada kesinti demek olduğu için `daemon.json` değiştiğinde playbook yalnızca uyarır; yeniden başlatma açık bir izinle (`-e docker_restart_allowed=true`) bakım penceresine bırakılır.
 
 ### Yedekleme
 Veritabanı her gece systemd timer ile `pg_dump` alınarak yedeklenir. Yedek önce geçici dosyaya yazılır, `pg_restore --list` ile doğrulanır ve ardından atomik olarak yeniden adlandırılır; böylece yarım kalan bir dosya geçerli yedek gibi görünmez. 7 günden eski yedekler silinir. Yedekler ayrı bir veritabanına geri yüklenerek test edilmiştir.
@@ -59,6 +64,10 @@ Uygulama istek sayısı, gecikme histogramı ve transfer sonuçlarına ait Prome
  Sunucu (Hyper-V VM, 192.168.50.10)
    ufw 22/443 ─► nginx :443 TLS ─► app (gunicorn) ─► postgres (volume)   ← systemd: minicuzdan.service
                                                     └─ pg_dump her gece ← systemd: minicuzdan-backup.timer
+
+ Ansible (WSL) ── SSH ──► Ubuntu VM (192.168.50.10) + Rocky Linux VM (192.168.50.11)
+                          baseline: sshd, ufw | firewalld, otomatik güvenlik güncellemeleri, UTC
+                          docker_host (yalnızca Ubuntu VM): daemon.json adres havuzu
 ```
 
 ## Arıza tatbikatı: veritabanı kesintisi
@@ -110,6 +119,9 @@ Kurallar buna göre düzeltildi: hazır pod alarmı yalnızca `namespace` ve `de
 - **Elle yapılan değişiklikler geri alınır (self-heal).** Acil bir ölçeklendirme de git üzerinden yapılır; gerçek çözüm, replika sayısını HPA'ya bırakıp Argo CD'ye bu alanı yok saydırmaktır (projede HPA yok).
 - **Image bir kez derlenir (build once, deploy many).** Sunucu ve Kubernetes aynı CI image'ını çalıştırır. Sunucuda sürüm değiştirmek ve geri almak aynı işlemdir: `.env` içindeki `APP_IMAGE_TAG` değiştirilir, `docker compose pull app migrate && docker compose up -d` çalıştırılır. Etiket tanımlı değilse Compose başlamaz.
 - **Docker'ın yayınladığı portlar ufw'yi atlar** (iptables DNAT). Bu nedenle sunucuda yalnızca 443 yayınlanır, veritabanı portu açılmaz.
+- **Docker'ın iç ağları çakışmayan bir aralıkta.** Varsayılan `172.17–172.18.0.0/16` aralıkları kurumsal ağlar ve VPN'lerle sıkça çakışır; sunucuda `bip` ve `default-address-pools` `10.199.0.0/24` ve `10.200.0.0/16` olarak ayarlıdır.
+- **Sunucular UTC'de çalışır.** Farklı sunucuların logları aynı saatle karşılaştırılabilir; yerel saat yalnızca gösterimde (Grafana) kullanılır.
+- **Güvenlik duvarında yalnızca gerekli servisler.** Rocky Linux'un varsayılan olarak izin verdiği `cockpit` ve `dhcpv6-client` kapatılır; kullanılmayan servis kurulmaz, kurulu olsa bile güvenlik duvarına güvenilmez (savunma derinliği).
 - **Kubernetes'te iç CA, kısa ömürlü sertifika.** Kök sertifika 5 yıl, uygulama sertifikası 90 gün geçerli. Bir uygulama anahtarı sızarsa etkisi kısa sürer; sık yenileme ise ancak otomasyonla sürdürülebilir. `.local` alan adı internette doğrulanamadığı için Let's Encrypt kullanılamaz. Kurumsal bir ortamda kök anahtar cluster'da tutulmaz, Vault veya HSM'de saklanır ve cluster'a yalnızca bir ara CA verilir.
 - **Metrikler ayrı portta (9100).** Uygulama portunda (8000) `/metrics` 404 döner; nginx ve Ingress yalnızca 8000'e yönlendirdiği için metrikler dışarıdan görünmez, Prometheus pod'a doğrudan bağlanır. Bir test bu davranışı korur.
 
@@ -153,6 +165,19 @@ git pull
 sed -i 's/^APP_IMAGE_TAG=.*/APP_IMAGE_TAG=sha-xxxxxxx/' .env
 docker compose pull app migrate && docker compose up -d
 curl -k https://minicuzdan.local/health
+```
+</details>
+
+<details>
+<summary>Sunucu yapılandırması (Ansible)</summary>
+
+```bash
+cd ansible
+# Ansible'a ayrılmış anahtar; passphrase oturum başında bir kez sorulur
+eval "$(ssh-agent -s)" && ssh-add ~/.ssh/ansible_ed25519
+ansible servers -m ping
+ansible-playbook site.yml --check --diff -K    # kuru çalıştırma: ne değişeceğini gösterir
+ansible-playbook site.yml --diff -K
 ```
 </details>
 
@@ -234,6 +259,7 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 | Argo CD'ye geçerken migration Job'ının uygulamadan eski bir image'la (`sha-ffb263e`) kaldığı görüldü. | Job elle yönetiliyordu ve değiştirilemez olduğu için image güncellemelerinde atlanmıştı; yeni bir migration Kubernetes'te hiç çalışmayacaktı. | Job aynı image'a alındı ve her sync'te yeniden çalışan bir Argo CD hook'u yapıldı. |
 | Argo CD kurulmadan önce minikube'de `free` 7,8 GB, Kubernetes ise bellek isteklerini %16 gösteriyordu. | `docker stats` ile gerçek sınırın 4 GiB ve kullanımın %89 olduğu görüldü: container içindeki `free` cgroup sınırını değil host'u gösterir. Pod bazında ölçümde Grafana'nın limitsiz 655 MiB kullandığı bulundu. | minikube container'ının sınırı `docker update` ile 5,5 GiB'a çıkarıldı; Argo CD her bileşeni için requests/limits ile kuruldu. |
 | 5xx alarmı, kesinti bittikten sonra tetiklendi. | Hataların kubelet'in `/health` kontrollerinden geldiği, 5 dakikalık `rate` penceresinin kesinti sonrasında da hataları içerdiği görüldü. | 5xx oranı `/health` hariç hesaplanıyor; tatbikat tekrarlanarak doğrulandı. |
+| Ansible'ı çalıştıran makineden (WSL) Ubuntu sunucusuna SSH zaman aşımına uğruyordu; aynı ağdaki Rocky sunucusuna ise erişilebiliyordu. | Önce Windows'un iki sanal ağ arasında paket yönlendirmediği (`Forwarding: Disabled`) bulundu ve yalnızca bu iki arayüzde açıldı. Ubuntu'ya erişim yine olmayınca sunucuda `ip route get 172.18.144.1` ile cevapların `eth0` yerine Docker köprüsüne gittiği görüldü: Compose ağı (`172.18.0.0/16`) WSL ağını (`172.18.144.0/20`) kapsıyordu. | Docker'ın adres havuzu `daemon.json` ile `10.200.0.0/16` aralığına alındı, ağlar planlı kısa bir kesintiyle yeniden oluşturuldu. Ayar Ansible şablonuna eklendi; ilk çalıştırmada sunucudaki dosyayla birebir aynı çıktı (`ok`). |
 
 ## Bilinen eksikler
 
@@ -243,5 +269,8 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 - Boş bir cluster'a Argo CD ile sıfırdan kurulum uçtan uca denenmedi.
 - Sunucudaki (VM) sertifika elle üretilmiş self-signed bir sertifika; yenilemesi manuel ve bitiş tarihi izlenmiyor.
 - Tek PostgreSQL instance; yedekler sunucu dışına kopyalanmıyor.
+- Ansible sunucuların taban ayarlarını ve Docker daemon ayarını yönetiyor. Docker kurulumu, `deploy` kullanıcısı, uygulama servisi ve yedek timer'ı elle kurulmuştu ve henüz playbook'ta değil; boş bir sunucunun baştan sona Ansible ile kurulması denenmedi.
+- Otomatik güvenlik güncellemeleri kernel güncellemesinden sonra sunucuyu yeniden başlatmaz. Yeniden başlatma gerekip gerekmediğinin izlenmesi (`/var/run/reboot-required`, `dnf needs-restarting -r`) ve planlı yeniden başlatma henüz yok.
+- Windows'ta WSL ile sunucu ağı arasındaki yönlendirme ayarı kalıcı hale getirilmedi; Windows yeniden başladıktan sonra tekrar açılması gerekebilir.
 
-**Yol haritası:** Ansible ile sunucu kurulumu (Ubuntu, Rocky Linux), disk doluluğu ve hatalı deploy tatbikatları.
+**Yol haritası:** Yedeklerin sunucu dışına (S3) kopyalanması, disk doluluğu ve hatalı deploy tatbikatları.

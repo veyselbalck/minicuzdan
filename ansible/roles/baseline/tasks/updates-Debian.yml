@@ -1,0 +1,13 @@
+---
+# unattended-upgrades varsayılan olarak sadece güvenlik deposundan günceller.
+# Kernel güncellemesi için yeniden başlatma otomatik değil: /var/run/reboot-required
+- name: Günlük paket listesi güncelleme + otomatik güvenlik güncellemesi açık
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      // Ansible managed
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    owner: root
+    group: root
+    mode: "0644"

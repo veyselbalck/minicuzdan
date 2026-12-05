@@ -1,0 +1,14 @@
+---
+# Aynı olayı (listen) iki handler dinler; hangisinin çalışacağını docker_restart_allowed seçer.
+- name: Docker yeniden başlatılmadı uyarısı
+  ansible.builtin.debug:
+    msg: >-
+      daemon.json değişti ama Docker yeniden başlatılmadı (kesinti olurdu).
+      Bakım penceresinde: systemctl stop minicuzdan && systemctl restart docker && systemctl start minicuzdan
+  when: not docker_restart_allowed
+  listen: docker ayarı değişti
+
+- name: Uygulamayı durdur, Docker'ı yeniden başlat, uygulamayı başlat
+  ansible.builtin.shell: systemctl stop minicuzdan && systemctl restart docker && systemctl start minicuzdan
+  when: docker_restart_allowed
+  listen: docker ayarı değişti

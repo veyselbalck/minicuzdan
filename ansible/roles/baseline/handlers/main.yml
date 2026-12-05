@@ -1,0 +1,5 @@
+---
+- name: sshd yeniden başlat
+  ansible.builtin.systemd_service:
+    name: "{{ sshd_service }}"
+    state: restarted

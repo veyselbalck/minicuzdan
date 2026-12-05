@@ -1,0 +1,29 @@
+---
+- name: firewalld çalışıyor ve açılışta başlıyor
+  ansible.builtin.systemd_service:
+    name: firewalld
+    state: started
+    enabled: true
+
+- name: firewalld - SSH izinli
+  ansible.posix.firewalld:
+    service: ssh
+    permanent: true
+    immediate: true
+    state: enabled
+
+- name: firewalld - sunucuya özel portlar izinli
+  ansible.posix.firewalld:
+    port: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ firewall_allowed_ports }}"
+
+- name: firewalld - kullanılmayan servisler kapalı
+  ansible.posix.firewalld:
+    service: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: disabled
+  loop: "{{ firewalld_unneeded_services }}"

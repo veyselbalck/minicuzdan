@@ -1,0 +1,11 @@
+---
+baseline_packages:
+  - curl
+  - vim-enhanced
+  - python3-libselinux
+  - dnf-automatic
+sshd_service: sshd
+# Rocky'nin varsayılan "public" bölgesinde açık gelen, ihtiyacımız olmayan servisler
+firewalld_unneeded_services:
+  - cockpit
+  - dhcpv6-client

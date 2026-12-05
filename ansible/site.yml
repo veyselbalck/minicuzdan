@@ -1,0 +1,14 @@
+---
+# Tüm sunucular: ortak taban (SSH, güvenlik duvarı, otomatik güvenlik güncellemeleri)
+- name: Taban yapılandırma
+  hosts: servers
+  become: true
+  roles:
+    - baseline
+
+# Docker çalıştıran sunucular: daemon ayarları
+- name: Docker sunucuları
+  hosts: docker_hosts
+  become: true
+  roles:
+    - docker_host

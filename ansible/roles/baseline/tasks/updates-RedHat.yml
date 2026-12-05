@@ -1,0 +1,26 @@
+---
+# dnf-automatic: sadece güvenlik güncellemelerini indir ve uygula.
+# Kernel güncellemesi için yeniden başlatma otomatik değil: dnf needs-restarting -r
+- name: dnf-automatic sadece güvenlik güncellemelerini alsın
+  community.general.ini_file:
+    path: /etc/dnf/automatic.conf
+    section: commands
+    option: upgrade_type
+    value: security
+    mode: "0644"
+
+- name: dnf-automatic güncellemeleri uygulasın
+  community.general.ini_file:
+    path: /etc/dnf/automatic.conf
+    section: commands
+    option: apply_updates
+    value: "yes"
+    mode: "0644"
+
+- name: dnf-automatic zamanlayıcısı açık
+  ansible.builtin.systemd_service:
+    name: dnf-automatic.timer
+    state: started
+    enabled: true
+  # --check modunda paket henüz kurulmadığı için timer bulunamaz
+  ignore_errors: "{{ ansible_check_mode }}"

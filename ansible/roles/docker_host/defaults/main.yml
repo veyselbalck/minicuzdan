@@ -1,0 +1,9 @@
+---
+# Docker'ın iç ağları WSL (172.18.144.0/20) ve diğer ağlarla çakışmasın
+docker_bip: 10.199.0.1/24
+docker_pool_base: 10.200.0.0/16
+docker_pool_size: 24
+
+# Docker'ı yeniden başlatmak çalışan uygulamada kesinti demek.
+# Varsayılan: sadece uyar; bakım penceresinde -e docker_restart_allowed=true ile çalıştır.
+docker_restart_allowed: false

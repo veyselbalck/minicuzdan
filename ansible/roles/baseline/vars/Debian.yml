@@ -1,0 +1,6 @@
+---
+baseline_packages:
+  - curl
+  - vim
+  - unattended-upgrades
+sshd_service: ssh

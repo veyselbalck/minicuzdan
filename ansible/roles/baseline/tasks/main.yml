@@ -1,0 +1,35 @@
+---
+- name: İşletim sistemi ailesine özel değişkenleri yükle (Debian / RedHat)
+  ansible.builtin.include_vars: "{{ ansible_os_family }}.yml"
+
+- name: Temel paketler kurulu olsun
+  ansible.builtin.package:
+    name: "{{ baseline_packages }}"
+    state: present
+
+- name: Saat dilimi UTC olsun
+  community.general.timezone:
+    name: "{{ server_timezone }}"
+
+- name: Yönetici kullanıcının açık anahtarları yetkili olsun
+  ansible.posix.authorized_key:
+    user: "{{ admin_user }}"
+    key: "{{ item }}"
+    state: present
+  loop: "{{ admin_ssh_keys }}"
+
+- name: SSH sıkılaştırma (şifreyle ve root olarak giriş kapalı)
+  ansible.builtin.template:
+    src: sshd-hardening.conf.j2
+    dest: /etc/ssh/sshd_config.d/00-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: sshd yeniden başlat
+
+- name: Güvenlik duvarı
+  ansible.builtin.include_tasks: "firewall-{{ ansible_os_family }}.yml"
+
+- name: Otomatik güvenlik güncellemeleri
+  ansible.builtin.include_tasks: "updates-{{ ansible_os_family }}.yml"

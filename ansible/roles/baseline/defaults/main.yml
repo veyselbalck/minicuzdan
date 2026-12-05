@@ -1,0 +1,4 @@
+---
+# Varsayılanlar: host_vars / group_vars ile ezilebilir
+firewall_allowed_ports: []
+server_timezone: Etc/UTC
