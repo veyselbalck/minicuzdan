@@ -116,6 +116,14 @@ Kurallar buna göre düzeltildi: hazır pod alarmı yalnızca `namespace` ve `de
 
 Çözüldü bildiriminde iki kayıt görünür: üstteki, kural düzeltilmeden önce oluşan alarmın eski etiketleri; alttaki ise yeni ve sade hali. Alertmanager alarmları etiket kümesiyle tanımlar, bu yüzden etiketlerin değişmesi yeni bir alarm kimliği oluşturdu. Çözüldü bildiriminin gecikmesi `groupInterval: 5m` ayarından gelir; bu ayar, kısa aralıklarla gidip gelen bir arızada nöbetçinin onlarca mesaj almasını önler.
 
+## Arıza tatbikatı: hatalı deploy
+
+Uygulamanın gizli anahtarını boş veren bir Deployment değişikliği git'e push edildi ve Argo CD tarafından yayınlandı. Yeni pod tasarlandığı gibi açılmayı reddetti (`ImproperlyConfigured`) ve `CrashLoopBackOff` döngüsüne girdi. Readiness kontrolünü geçemediği ve `maxUnavailable: 0` olduğu için eski iki pod silinmedi; rollout yarıda kaldı, Argo CD uygulamayı `Synced` ama `Degraded` gösterdi. Olay boyunca saniyede bir atılan 1855 kullanıcı isteğinin tamamı `200` döndü. Kök neden `kubectl logs --previous` ile bulundu, `git revert` ile geri alındı; Kubernetes eski ReplicaSet'i sakladığı için geri dönüşte yeni pod açılmadı.
+
+Tatbikat bir eksiği de gösterdi: kullanıcı etkilenmediği halde hatalı sürüm 11 dakika boyunca kimseye bildirilmedi, rollout'un takıldığını söyleyen alarm ~26 dakika sonra geldi. Deploy sonrası anında bildirim ve duman testi yapılacaklar listesinde.
+
+Zaman çizelgesi, teşhis adımları ve önlemler: [`docs/incidents/002-bad-deploy.md`](docs/incidents/002-bad-deploy.md)
+
 ## Tasarım kararları
 
 - **Liveness veritabanından bağımsız.** Veritabanı kesintisinde pod'lar yeniden başlatma döngüsüne girmez; readiness pod'u yalnızca trafikten çıkarır. Tatbikatta pod'lar hiç yeniden başlamadı (RESTARTS 0).
@@ -306,4 +314,6 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 - Otomatik güvenlik güncellemeleri kernel güncellemesinden sonra sunucuyu yeniden başlatmaz. Yeniden başlatma gerekip gerekmediğinin izlenmesi (`/var/run/reboot-required`, `dnf needs-restarting -r`) ve planlı yeniden başlatma henüz yok.
 - Windows'ta WSL ile sunucu ağı arasındaki yönlendirme ayarı kalıcı hale getirilmedi; Windows yeniden başladıktan sonra tekrar açılması gerekebilir.
 
-**Yol haritası:** Disk doluluğu ve hatalı deploy tatbikatları, sunucu izleme ve yedek başarısızlığı alarmı.
+- Hatalı bir sürüm kullanıcıyı etkilemese de deploy yapan kişiye anında bildirilmiyor (Argo CD Notifications kapalı); deploy sonrası duman testi ve otomatik geri alma yok.
+
+**Yol haritası:** Disk doluluğu tatbikatı, sunucu izleme ve yedek başarısızlığı alarmı, sunucunun baştan sona Ansible ile kurulması ve geri yükleme süresinin (RTO) ölçülmesi.
