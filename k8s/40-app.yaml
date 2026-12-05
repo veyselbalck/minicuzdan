@@ -41,10 +41,6 @@ spec:
             # Prometheus pod'a IP'siyle gelir; Django bu IP'yi ALLOWED_HOSTS'a ekler.
             - name: POD_IP
               valueFrom: { fieldRef: { fieldPath: status.podIP } }
-            # TATBIKAT 002 (hatalı deploy): env, envFrom'daki Secret değerini ezer → anahtar boş,
-            # uygulama bilerek açılmaz (fail-fast). Bu commit git revert ile geri alınacak.
-            - name: DJANGO_SECRET_KEY
-              value: ""
           securityContext:
             allowPrivilegeEscalation: false
           resources:
