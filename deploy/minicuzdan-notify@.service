@@ -1,0 +1,24 @@
+# /etc/systemd/system/minicuzdan-notify@.service
+# Şablon unit: "@" sonrası (%i) başarısız olan unit'in adıdır.
+# Başka bir unit'e OnFailure=minicuzdan-notify@%n.service yazınca, o unit başarısız olursa bu çalışır.
+[Unit]
+Description=Telegram bildirimi: %i basarisiz
+
+[Service]
+Type=oneshot
+User=deploy
+Group=deploy
+# journalctl ile başka bir servisin loglarını okuyabilmek için (root yetkisi gerekmeden)
+SupplementaryGroups=systemd-journal
+# TELEGRAM_CHAT_ID (sır değil ama repoya da girmiyor)
+EnvironmentFile=/etc/minicuzdan/notify.env
+# Bot token'ı: dosya root'a ait ve 600. systemd okuyup sadece bu servisin
+# $CREDENTIALS_DIRECTORY klasörüne koyar; deploy kullanıcısı asıl dosyayı okuyamaz.
+LoadCredential=telegram-token:/etc/minicuzdan/telegram-token
+ExecStart=/opt/minicuzdan/scripts/notify-telegram.sh %i
+TimeoutStartSec=2min
+# Sertleştirme: bu servis hiçbir şey yazmaz, yetki yükseltemez, ev dizinlerini görmez.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

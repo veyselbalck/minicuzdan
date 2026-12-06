@@ -4,9 +4,14 @@
 Description=minicuzdan Postgres yedegi
 Requires=docker.service
 After=docker.service minicuzdan.service
+# Başarısız olursa (hata kodu ya da zaman aşımı) Telegram grubuna bildir
+OnFailure=minicuzdan-notify@%n.service
 
 [Service]
 Type=oneshot
 User=deploy
 Group=deploy
 ExecStart=/opt/minicuzdan/scripts/backup.sh
+# oneshot'ta varsayılan süre sınırı yok: pg_dump ya da S3 yüklemesi asılı kalırsa
+# servis sonsuza kadar "çalışıyor" görünür, alarm da gelmez. 30 dk sonra başarısız say.
+TimeoutStartSec=30min
