@@ -27,6 +27,10 @@ Doğrulanan yedek aynı iş içinde AWS S3'e (eu-north-1) kopyalanır; sunucunun
 
 Geri yükleme felaket senaryosuna göre denenmiştir: en son yedek, yönetici oturumuyla S3'ten başka bir makineye indirildi, aynı ana sürümdeki geçici bir PostgreSQL'e yüklendi ve bakiyeler sunucudakiyle karşılaştırıldı. Tatbikatın ardından geçici veritabanı ve indirilen dosya silindi.
 
+Yedek işi başarısız olursa (hata koduyla çıkış ya da 30 dakikalık zaman aşımı) systemd `OnFailure` ile bir bildirim servisi çalışır ve Kubernetes alarmlarının gittiği Telegram grubuna sunucu adını, sonucu ve o çalıştırmanın son log satırlarını gönderir. Bildirim servisi şablon bir unit'tir (`minicuzdan-notify@.service`); başka bir servise tek satırla bağlanabilir. Bot token'ı ortam değişkeni olarak verilmez: dosya root'a aittir, systemd onu `LoadCredential` ile yalnızca bu servisin görebildiği bir klasöre koyar ve token `ps` çıktısında görünmesin diye curl'e komut satırı yerine stdin'den verilir. Zincir, S3 bucket adını geçici bir drop-in ile bozan bir tatbikatla doğrulandı: yerel yedek alındı, S3 yüklemesi `NoSuchBucket` ile başarısız oldu ve bildirim iki saniye içinde geldi. Yerel yedeğin varlığı alarmı susturmaz; sunucu dışında kopyası olmayan bir yedek eksik sayılır.
+
+![Yedek başarısızlığı bildirimi](docs/img/telegram-backup-failed.png)
+
 ### CI
 Her push'ta GitHub Actions testleri gerçek bir PostgreSQL servisine karşı çalıştırır ve `manage.py check --deploy` ile güvenlik ayarlarını denetler. Testler geçerse image üretilir ve commit sha etiketiyle `ghcr.io`'ya yayınlanır. Paket yazma yetkisi yalnızca image job'una verilmiştir.
 
@@ -139,6 +143,7 @@ Zaman çizelgesi, teşhis adımları ve önlemler: [`docs/incidents/002-bad-depl
 - **Güvenlik duvarında yalnızca gerekli servisler.** Rocky Linux'un varsayılan olarak izin verdiği `cockpit` ve `dhcpv6-client` kapatılır; kullanılmayan servis kurulmaz, kurulu olsa bile güvenlik duvarına güvenilmez (savunma derinliği).
 - **Kubernetes'te iç CA, kısa ömürlü sertifika.** Kök sertifika 5 yıl, uygulama sertifikası 90 gün geçerli. Bir uygulama anahtarı sızarsa etkisi kısa sürer; sık yenileme ise ancak otomasyonla sürdürülebilir. `.local` alan adı internette doğrulanamadığı için Let's Encrypt kullanılamaz. Kurumsal bir ortamda kök anahtar cluster'da tutulmaz, Vault veya HSM'de saklanır ve cluster'a yalnızca bir ara CA verilir.
 - **Yedeği yazan kimlik okuyamaz (görevler ayrılığı).** Sunucu yalnızca yükler; geri yükleme nadir ve kritik bir iş olduğu için insan kararıyla, ayrı ve daha yetkili bir kimlikle yapılır.
+- **Sırlar ortam değişkeninde değil.** Sunucudaki bildirim servisi Telegram token'ını systemd credential olarak alır; ortam değişkenleri alt süreçlere aktarılır ve `/proc` üzerinden okunabilir. Yedek işinin süre sınırı da bilerek konuldu: `oneshot` servislerde varsayılan sınır yoktur ve asılı kalan bir yedek, alarm üretmeden sonsuza kadar "çalışıyor" görünür.
 - **Yönetim için kalıcı erişim anahtarı yok.** Yönetici işlemleri `aws login` ile alınan, kendiliğinden yenilenen geçici kimlikle yapılır. Tek kalıcı anahtar sunucudaki yükleme kullanıcısınındır; oluşturulurken ekrana basılmadan SSH üzerinden doğrudan sunucuya aktarıldı ve yalnızca `deploy` kullanıcısının okuyabileceği bir dosyada durur.
 - **Metrikler ayrı portta (9100).** Uygulama portunda (8000) `/metrics` 404 döner; nginx ve Ingress yalnızca 8000'e yönlendirdiği için metrikler dışarıdan görünmez, Prometheus pod'a doğrudan bağlanır. Bir test bu davranışı korur.
 
@@ -203,6 +208,28 @@ aws iam create-access-key --user-name minicuzdan-backup-uploader \
   --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text | ssh <sunucu> '...'
 # Sunucuda: .env içine S3_BUCKET=$BUCKET, ardından
 sudo systemctl start minicuzdan-backup.service && journalctl -u minicuzdan-backup.service -n 5
+```
+</details>
+
+<details>
+<summary>Yedek başarısızlığı bildirimi (Telegram)</summary>
+
+```bash
+# Sunucuda, root olarak. Token root'a ait ve 600; chat_id ayrı dosyada (repoda değil)
+install -d -m 755 /etc/minicuzdan
+install -m 600 -o root -g root <token-dosyası> /etc/minicuzdan/telegram-token
+echo 'TELEGRAM_CHAT_ID=<grup-id>' > /etc/minicuzdan/notify.env
+install -m 644 deploy/minicuzdan-notify@.service deploy/minicuzdan-backup.service /etc/systemd/system/
+systemctl daemon-reload
+
+# Tatbikat: geçici (/run, yeniden başlatmada silinir) drop-in ile S3 adını boz, bildirimi bekle, geri al
+mkdir -p /run/systemd/system/minicuzdan-backup.service.d
+printf '[Service]
+Environment=S3_BUCKET=olmayan-bucket
+' > /run/systemd/system/minicuzdan-backup.service.d/tatbikat.conf
+systemctl daemon-reload && systemctl start minicuzdan-backup.service
+journalctl -u 'minicuzdan-notify@*' -n 5
+rm -r /run/systemd/system/minicuzdan-backup.service.d && systemctl daemon-reload
 ```
 </details>
 
@@ -308,12 +335,13 @@ kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost
 - Boş bir cluster'a Argo CD ile sıfırdan kurulum uçtan uca denenmedi.
 - Sunucudaki (VM) sertifika elle üretilmiş self-signed bir sertifika; yenilemesi manuel ve bitiş tarihi izlenmiyor.
 - Tek PostgreSQL instance ve günlük `pg_dump`: kurtarma noktası hedefi (RPO) 24 saat. Production için WAL arşivleme ile zamana göre geri dönüş (PITR) ve replika gerekir. Yeni bir sunucuda baştan geri yükleme süresi (RTO) uçtan uca ölçülmedi.
-- Sunucu (VM) izlenmiyor; gece yedeğinin ya da S3 kopyasının başarısız olması bir alarm üretmiyor, yalnızca `systemctl --failed` ve journal'da görünüyor.
-- S3 yükleme kullanıcısının erişim anahtarı kalıcı ve rotasyonu elle. Sunucu AWS dışında olduğu için rol kullanılamadı; IAM Roles Anywhere ile sertifikaya dayalı geçici kimlik değerlendirilmedi. Yedekler Object Lock ile değiştirilemez (WORM) hale getirilmedi.
-- Ansible sunucuların taban ayarlarını ve Docker daemon ayarını yönetiyor. Docker ve AWS CLI kurulumu, `deploy` kullanıcısı, uygulama servisi ve yedek timer'ı elle kurulmuştu ve henüz playbook'ta değil; boş bir sunucunun baştan sona Ansible ile kurulması denenmedi.
+- Sunucu (VM) metrik olarak izlenmiyor (CPU, bellek, disk doluluğu).
+- Yedek alarmı olay tabanlıdır: yalnızca başarısız bir çalıştırmada gelir. Sunucu kapalıysa ya da zamanlayıcı hiç tetiklenmezse alarm da gelmez ve düzelme bildirimi yoktur. Son başarılı yedeğin yaşını sunucu dışından kontrol eden bir dead man's switch (ör. her başarılı yedekte bir izleme servisine sinyal, ya da S3'teki son nesnenin yaşını kontrol eden bir alarm) henüz yok.
+- S3 yükleme kullanıcısının erişim anahtarı kalıcı ve rotasyonu elle; Telegram bot token'ı da iki yerde (Kubernetes Secret ve sunucu) duruyor, değiştiğinde ikisi de elle güncellenmeli. Sunucu AWS dışında olduğu için rol kullanılamadı; IAM Roles Anywhere ile sertifikaya dayalı geçici kimlik değerlendirilmedi. Yedekler Object Lock ile değiştirilemez (WORM) hale getirilmedi.
+- Ansible sunucuların taban ayarlarını ve Docker daemon ayarını yönetiyor. Docker ve AWS CLI kurulumu, `deploy` kullanıcısı, uygulama servisi, yedek timer'ı ve bildirim servisi elle kurulmuştu ve henüz playbook'ta değil; boş bir sunucunun baştan sona Ansible ile kurulması denenmedi.
 - Otomatik güvenlik güncellemeleri kernel güncellemesinden sonra sunucuyu yeniden başlatmaz. Yeniden başlatma gerekip gerekmediğinin izlenmesi (`/var/run/reboot-required`, `dnf needs-restarting -r`) ve planlı yeniden başlatma henüz yok.
 - Windows'ta WSL ile sunucu ağı arasındaki yönlendirme ayarı kalıcı hale getirilmedi; Windows yeniden başladıktan sonra tekrar açılması gerekebilir.
 
 - Hatalı bir sürüm kullanıcıyı etkilemese de deploy yapan kişiye anında bildirilmiyor (Argo CD Notifications kapalı); deploy sonrası duman testi ve otomatik geri alma yok.
 
-**Yol haritası:** Disk doluluğu tatbikatı, sunucu izleme ve yedek başarısızlığı alarmı, sunucunun baştan sona Ansible ile kurulması ve geri yükleme süresinin (RTO) ölçülmesi.
+**Yol haritası:** Disk doluluğu tatbikatı, sunucu izleme ve yedek tazeliği kontrolü (dead man's switch), sunucunun baştan sona Ansible ile kurulması ve geri yükleme süresinin (RTO) ölçülmesi.
