@@ -1,68 +1,70 @@
-# Olay 001: Veritabanına ulaşılamıyor (planlı tatbikat)
+# Incident 001: Database unreachable (planned drill)
+
+**English** | [Türkçe](001-db-down.tr.md)
 
 | | |
 |---|---|
-| Tarih | 2026-11-30 (UTC) |
-| Ortam | minikube, namespace `minicuzdan` |
-| Tür | Planlı arıza tatbikatı (DB bilerek durduruldu) |
-| Etki | ~9,5 dk boyunca tüm istekler `503` (23:27:32 → ~23:37) |
-| Veri kaybı | Yok (doğrulandı) |
-| Önem | Kritik (servis tamamen kullanılamaz) |
+| Date | 2026-11-30 (UTC) |
+| Environment | minikube, namespace `minicuzdan` |
+| Type | Planned failure drill (database stopped on purpose) |
+| Impact | All requests returned `503` for ~9.5 min (23:27:32 → ~23:37) |
+| Data loss | None (verified) |
+| Severity | Critical (service completely unavailable) |
 
-## Özet
-Postgres StatefulSet'i 0 replikaya indirildi. Uygulama pod'ları readiness kontrolünü geçemedi ve trafikten çıkarıldı; kullanıcılar Ingress'ten `503` aldı. `MinicuzdanHazirPodYok` alarmı ~1 dakika içinde ateşlendi. DB geri açılınca pod'lar yeniden başlatılmadan trafiğe döndü, veri kalıcı diskte (PVC) korunmuştu.
+## Summary
+The Postgres StatefulSet was scaled to 0 replicas. The application pods failed their readiness check and were taken out of rotation; users got `503` from the Ingress. The `MinicuzdanHazirPodYok` ("no ready pod") alert fired within ~1 minute. When the database came back, the pods returned to service without being restarted; the data had been kept on the persistent volume (PVC).
 
-## Zaman çizelgesi (UTC)
-| Saat | Olay |
+## Timeline (UTC)
+| Time | Event |
 |---|---|
 | 23:27:32 | `kubectl -n minicuzdan scale statefulset db --replicas=0` |
-| 23:28:02 | Ingress üzerinden `/health` → `503`. App pod'ları `0/1 Running`, **RESTARTS 0** |
-| ~23:28:30 | `MinicuzdanHazirPodYok` **PENDING** (kural `for: 1m`) |
-| ~23:29:30 | `MinicuzdanHazirPodYok` **FIRING**; `MinicuzdanYuksek5xx` PENDING |
-| 23:36:49 | Çözüm: `scale statefulset db --replicas=1` |
-| 23:36:52 | `db-0` ve iki app pod'u Ready. Aynı saniyede atılan istek **hâlâ 503** (aşağıda) |
-| 23:47:15 | `/health` → `{"status":"ok","db":"ok"}`, alarmlar INACTIVE, veri doğrulandı |
+| 23:28:02 | `/health` through the Ingress → `503`. App pods `0/1 Running`, **RESTARTS 0** |
+| ~23:28:30 | `MinicuzdanHazirPodYok` **PENDING** (rule has `for: 1m`) |
+| ~23:29:30 | `MinicuzdanHazirPodYok` **FIRING**; `MinicuzdanYuksek5xx` ("high 5xx rate") PENDING |
+| 23:36:49 | Fix: `scale statefulset db --replicas=1` |
+| 23:36:52 | `db-0` and both app pods Ready. A request sent in the same second **still got 503** (see below) |
+| 23:47:15 | `/health` → `{"status":"ok","db":"ok"}`, alerts INACTIVE, data verified |
 
-## Belirti
-- Kullanıcı: tüm isteklerde nginx'in `503 Service Temporarily Unavailable` sayfası.
-- Grafana: "Hazır pod" **0**, `health 503` serisi belirdi.
+## Symptoms
+- Users: nginx's `503 Service Temporarily Unavailable` page on every request.
+- Grafana: "Ready pods" at **0**, a `health 503` series appeared.
 
-![DB kapalıyken Grafana](../img/grafana-db-down.png)
+![Grafana with the database down](../img/grafana-db-down.png)
 
-![Prometheus alarmı](../img/prometheus-alert-firing.png)
+![Prometheus alert](../img/prometheus-alert-firing.png)
 
-## Tespit (katman katman)
-1. **Etkiyi doğrula:** dışarıdan `curl` → `503`. Sorun gerçek ve kullanıcıya yansıyor.
-2. **Pod durumu:** `kubectl get pods` → app pod'ları `Running` ama `0/1` (Ready değil), RESTARTS 0. Süreç ayakta, kendini "hazır değil" ilan ediyor → sorun uygulamanın bağımlılığında.
-3. **Log:** `kubectl logs deploy/app` →
+## Detection (layer by layer)
+1. **Confirm the impact:** `curl` from outside → `503`. The problem is real and visible to users.
+2. **Pod status:** `kubectl get pods` → app pods `Running` but `0/1` (not Ready), RESTARTS 0. The process is up and reports itself as "not ready" → the problem is in a dependency of the application.
+3. **Logs:** `kubectl logs deploy/app` →
    `health: veritabanina ulasilamiyor: failed to resolve host 'db': [Errno -2] Name or service not known`
-   "Bağlantı reddedildi" değil **DNS çözülemedi**: `db` headless Service'inin arkasında pod yok.
-4. **Bağımlılığa bak:** `kubectl get pods` listesinde `db-0` yok; StatefulSet 0 replikada.
+   ("database unreachable"). Not "connection refused" but **DNS resolution failed**: there is no pod behind the `db` headless Service.
+4. **Check the dependency:** `db-0` is missing from `kubectl get pods`; the StatefulSet is at 0 replicas.
 
-## Kök neden
-`db` StatefulSet'inin 0 replikaya indirilmesi (tatbikat için bilerek). Gerçek hayattaki karşılıkları: DB pod'unun çökmesi, node arızası, yanlış bir `scale`/deploy.
+## Root cause
+The `db` StatefulSet was scaled to 0 replicas (on purpose, for the drill). Real-world equivalents: the database pod crashing, a node failure, a wrong `scale` or deploy.
 
-## Çözüm ve doğrulama
-- `kubectl -n minicuzdan scale statefulset db --replicas=1`, sonra `kubectl wait --for=condition=ready`.
-- Veri: `wallet_transfer` tablosunda 265 kayıt; bakiyeler Ayse 116.00 + Ali 384.00 = **500.00**, başlangıçtaki toplamla aynı (para yoktan var olmadı ya da kaybolmadı).
-- Alarmlar kendiliğinden INACTIVE'e döndü, Grafana'da hazır pod tekrar 2.
+## Resolution and verification
+- `kubectl -n minicuzdan scale statefulset db --replicas=1`, then `kubectl wait --for=condition=ready`.
+- Data: 265 rows in the `wallet_transfer` table; balances Ayse 116.00 + Ali 384.00 = **500.00**, the same total as at the start (no money was created or lost).
+- The alerts went back to INACTIVE on their own, and Grafana showed 2 ready pods again.
 
-## Ne iyi çalıştı
-- **Liveness probe DB'ye bağlı değil** (sadece TCP 8000). Bu sayede DB yokken app pod'ları yeniden başlatma döngüsüne (CrashLoop) girmedi; DB gelince saniyeler içinde kendiliğinden hazır oldu.
-- Readiness probe sayesinde bozuk pod'lara trafik gitmedi.
-- `/health` artık hatayı yutmuyor, sebebi logluyor; kök neden tek satırda göründü.
-- Alarm `for: 1m` ile bir dakikada ateşlendi.
-- PVC sayesinde pod silinmesi veri kaybı yaratmadı.
+## What went well
+- **The liveness probe does not depend on the database** (TCP 8000 only). Because of this, the app pods did not enter a restart loop (CrashLoop) while the database was gone, and became ready on their own within seconds once it returned.
+- Thanks to the readiness probe, no traffic was sent to broken pods.
+- `/health` no longer swallows the error; it logs the cause, and the root cause was visible in a single line.
+- The alert fired after one minute, as set by `for: 1m`.
+- Thanks to the PVC, deleting the pod caused no data loss.
 
-## Öğrenilenler / beklenmeyenler
-1. **Pod Ready oldu ama ilk istek yine 503.** Kubernetes'in "hazır" demesiyle ingress-nginx'in yeni adresleri öğrenmesi arasında birkaç saniyelik gecikme var (dağıtık sistemlerde *eventual consistency*). Doğrulama tek bir isteğe değil, birkaç saniye arayla tekrarlanan kontrole dayanmalı.
-2. **Uygulama metrikleri kullanıcının gördüğü hatayı tam göstermiyor.** Arıza sırasında kullanıcı istekleri app'e hiç ulaşmadı; 503'ü Ingress kendisi döndü. Paneldeki %17,3'lük 5xx sadece readiness probe'larından geliyordu. Kullanıcıya dönük hata oranı için Ingress seviyesinde de metrik gerekir.
-3. `EndpointSlice` hazır olmayan pod adreslerini de listeler (yanında `ready: false`). Bir komutun çıktısını kanıt saymadan önce tam olarak neyi gösterdiğini bilmek gerekir.
-4. `increase()` ile hesaplanan "son 1 saatte transfer" değeri gerçek sayıya yakın ama tam değil; kesin sayı için veritabanı. Metrikler trend ve alarm içindir, muhasebe için değil.
+## Lessons / surprises
+1. **The pod was Ready, but the first request still got 503.** There is a delay of a few seconds between Kubernetes marking a pod "ready" and ingress-nginx learning the new addresses (*eventual consistency* in distributed systems). Verification should rely on checks repeated a few seconds apart, not on a single request.
+2. **Application metrics do not fully show the error users see.** During the outage, user requests never reached the app; the Ingress returned the 503 itself. The 17.3% 5xx rate on the dashboard came only from readiness probes. A user-facing error rate needs metrics at the Ingress level as well.
+3. `EndpointSlice` also lists the addresses of pods that are not ready (marked `ready: false`). Before treating a command's output as evidence, you need to know exactly what it shows.
+4. The "transfers in the last hour" value computed with `increase()` is close to the real number but not exact; the database is the source of truth for exact counts. Metrics are for trends and alerting, not for accounting.
 
-## Önlemler (yapılacaklar)
-- [ ] Alertmanager'ı açıp bir bildirim kanalına (Slack/e-posta) bağlamak. Şu an alarm sadece Prometheus arayüzünde görünüyor; gece kimseye haber gitmezdi.
-- [ ] DB için doğrudan alarm: `kube_statefulset_status_replicas_ready{statefulset="db"} < 1`.
-- [ ] Alarm açıklamasına runbook linki (bu belge).
-- [ ] ingress-nginx metriklerini toplayıp kullanıcıya dönük 5xx oranını panele eklemek.
-- [ ] Üretimde tek Postgres pod'u yerine yedekli yapı (replika veya yönetilen veritabanı) ve prod namespace'inde `scale` yetkisini RBAC ile sınırlamak.
+## Follow-ups
+- [x] Enable Alertmanager and connect it to a notification channel. At the time of the drill the alert was only visible in the Prometheus UI; nobody would have been told at night. **Done (2026-12-04):** Alertmanager → Telegram team group, verified by repeating the drill (README, "Notification" section).
+- [ ] A direct alert for the database: `kube_statefulset_status_replicas_ready{statefulset="db"} < 1`.
+- [ ] A runbook link (this document) in the alert description.
+- [ ] Collect ingress-nginx metrics and add the user-facing 5xx rate to the dashboard.
+- [ ] In production, a redundant setup (replica or managed database) instead of a single Postgres pod, and RBAC limits on `scale` in the prod namespace.

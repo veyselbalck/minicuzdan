@@ -1,76 +1,78 @@
-# Olay 002: Hatalı deploy, yeni sürüm açılmıyor (planlı tatbikat)
+# Incident 002: Bad deploy, new version fails to start (planned drill)
+
+**English** | [Türkçe](002-bad-deploy.tr.md)
 
 | | |
 |---|---|
-| Tarih | 2026-12-05 (UTC) |
-| Ortam | minikube, namespace `minicuzdan`, Argo CD ile GitOps |
-| Tür | Planlı tatbikat: yanlış yapılandırılmış sürüm git'e push edildi |
-| Etki | Kullanıcıya etki yok: hatalı sürüm boyunca 1855 isteğin tamamı `200` |
-| Tespit | İlk bildirim 11 dk, rollout'un takıldığını söyleyen bildirim ~26 dk sonra |
-| Geri alma | `git revert`; push'tan cluster'a uygulanmasına ~3 dk, yeni pod açılmadı |
-| Önem | Uyarı (servis çalışıyor, yayınlama hattı tıkalı) |
+| Date | 2026-12-05 (UTC) |
+| Environment | minikube, namespace `minicuzdan`, GitOps with Argo CD |
+| Type | Planned drill: a misconfigured version was pushed to git |
+| Impact | No user impact: all 1855 requests during the bad release returned `200` |
+| Detection | First notification after 11 min; notification that the rollout was stuck after ~26 min |
+| Rollback | `git revert`; ~3 min from push to cluster, no new pod started |
+| Severity | Warning (service up, release pipeline blocked) |
 
-## Özet
-Uygulama Deployment'ına `DJANGO_SECRET_KEY` değişkenini boş veren bir değişiklik push edildi. Kubernetes'te `env:` altındaki değer `envFrom:` ile Secret'tan gelen değeri ezer; yeni pod anahtarı boş gördü ve uygulama tasarlandığı gibi açılmayı reddetti (`ImproperlyConfigured`). Pod `CrashLoopBackOff` döngüsüne girdi. Readiness kontrolü geçilmediği ve `maxUnavailable: 0` olduğu için eski iki pod silinmedi, trafiği taşımaya devam etti. Rollout yarıda takılı kaldı, Argo CD uygulamayı `Synced` ama `Degraded` gösterdi. `git revert` ile önceki duruma dönüldü.
+## Summary
+A change was pushed that set the `DJANGO_SECRET_KEY` variable to an empty value in the application Deployment. In Kubernetes, a value under `env:` overrides the value of the same name coming from a Secret via `envFrom:`; the new pod saw an empty key, and the application refused to start, as designed (`ImproperlyConfigured`). The pod went into a `CrashLoopBackOff` loop. Because the readiness check never passed and `maxUnavailable` was `0`, the two old pods were not removed and kept serving traffic. The rollout stalled halfway, and Argo CD showed the application as `Synced` but `Degraded`. The previous state was restored with `git revert`.
 
-## Zaman çizelgesi (UTC)
-| Saat | Olay |
+## Timeline (UTC)
+| Time | Event |
 |---|---|
-| 21:29:05 | Kullanıcı gözünden izleme başladı: saniyede bir `GET /accounts/1` (Ingress, HTTPS), sonuç dosyaya |
-| 21:30:04 | Push: `e4aec48` (Deployment'a boş `DJANGO_SECRET_KEY`), Argo CD'ye refresh |
-| ~21:30:10 | Argo CD sync: `migrate` Job'ı 3 sn'de tamamlandı; yeni ReplicaSet `755d57fb84`'ten 1 pod açıldı (`maxSurge: 1`) |
-| ~21:30:13 | Yeni pod `Error` (exit code 1); kısa süre sonra `CrashLoopBackOff`, yeniden deneme aralığı giderek uzuyor |
+| 21:29:05 | User-perspective monitoring started: `GET /accounts/1` once per second (Ingress, HTTPS), results written to a file |
+| 21:30:04 | Push: `e4aec48` (empty `DJANGO_SECRET_KEY` in the Deployment), refresh triggered in Argo CD |
+| ~21:30:10 | Argo CD sync: the `migrate` Job completed in 3 s; 1 pod started from the new ReplicaSet `755d57fb84` (`maxSurge: 1`) |
+| ~21:30:13 | New pod `Error` (exit code 1); shortly after `CrashLoopBackOff`, with a growing retry interval |
 | 21:30:36 | Prometheus: `TargetDown`, `KubePodNotReady` PENDING |
-| 21:32 | Teşhis: `logs --previous` → `ImproperlyConfigured: DJANGO_SECRET_KEY ayarlanmamış` |
-| ~21:40 | Deployment `Progressing=False ProgressDeadlineExceeded` (10 dk), Argo CD `Degraded`; `KubeDeploymentRolloutStuck` PENDING |
-| 21:41 | Telegram: **TargetDown** (Prometheus 3 hedefin 1'inden metrik alamıyor) |
-| 21:46 | Telegram: **KubePodNotReady** (15 dk) |
+| 21:32 | Diagnosis: `logs --previous` → `ImproperlyConfigured: DJANGO_SECRET_KEY ayarlanmamış` ("not set") |
+| ~21:40 | Deployment `Progressing=False ProgressDeadlineExceeded` (10 min), Argo CD `Degraded`; `KubeDeploymentRolloutStuck` PENDING |
+| 21:41 | Telegram: **TargetDown** (Prometheus cannot scrape 1 of 3 targets) |
+| 21:46 | Telegram: **KubePodNotReady** (15 min) |
 | 21:47 | Telegram: **KubePodCrashLooping** |
 | ~21:56 | Telegram: **KubeDeploymentRolloutStuck** |
-| 21:57:23 | Çözüm: `git revert` → `d2b8fe4`, push, refresh |
-| 22:00:44 | Argo CD `d2b8fe4`'ü uyguladı; `rollout status` başarılı, `Synced` `Healthy`; hatalı ReplicaSet 0'a indi |
-| 22:01 | Telegram: TargetDown, RolloutStuck, PodNotReady için **RESOLVED** |
+| 21:57:23 | Fix: `git revert` → `d2b8fe4`, push, refresh |
+| 22:00:44 | Argo CD applied `d2b8fe4`; `rollout status` succeeded, `Synced` `Healthy`; the bad ReplicaSet was scaled to 0 |
+| 22:01 | Telegram: **RESOLVED** for TargetDown, RolloutStuck and PodNotReady |
 
-## Belirti
-- Kullanıcı: yok. İzleme kaydında push ile geri alma arasında 1855 istek, `200` dışında cevap yok.
-- Cluster: `kubectl get pods` → yeni pod `0/1 CrashLoopBackOff`, eski iki pod `1/1 Running`.
-- Deployment: `READY 2/2, UP-TO-DATE 1, AVAILABLE 2`. Argo CD: `Synced` / `Progressing`, 10 dk sonra `Degraded`.
+## Symptoms
+- Users: none. Between the push and the rollback the monitoring log recorded 1855 requests, none of them other than `200`.
+- Cluster: `kubectl get pods` → new pod `0/1 CrashLoopBackOff`, the two old pods `1/1 Running`.
+- Deployment: `READY 2/2, UP-TO-DATE 1, AVAILABLE 2`. Argo CD: `Synced` / `Progressing`, `Degraded` after 10 min.
 
-## Tespit (katman katman)
-1. **Etkiyi ölç:** izleme kaydında 200 olmayan satır sayısı `0`. Kullanıcı etkilenmiyor; acil durum değil, yayınlama sorunu.
-2. **ReplicaSet'ler:** `kubectl get rs` → eski `6d5998dd4c` 2/2 hazır, yeni `755d57fb84` 1 pod, 0 hazır. Rollout ilerlemiyor.
-3. **Pod olayları:** `kubectl describe pod` → `Exit Code: 1` (bellek değil, uygulamanın kendi hatası; OOM olsaydı 137), readiness `connection refused`, `Back-off restarting failed container`.
-4. **Log:** `kubectl logs --previous` (çöken bir önceki denemenin logu). Son satırlar yalnızca sonucu gösteriyordu: `gunicorn.errors.HaltServer: 'Worker failed to boot.'`. Kök neden traceback'in yukarısındaydı: `grep -m3 -E 'Improperly|Error'` → `ImproperlyConfigured: DJANGO_SECRET_KEY ayarlanmamış (DEBUG kapalıyken zorunlu)`.
-5. **Değişiklik:** son commit `e4aec48`, Deployment'a boş değerli `DJANGO_SECRET_KEY` ekliyor.
+## Detection (layer by layer)
+1. **Measure the impact:** the number of non-200 lines in the monitoring log is `0`. Users are not affected; this is not an emergency but a release problem.
+2. **ReplicaSets:** `kubectl get rs` → the old `6d5998dd4c` is 2/2 ready, the new `755d57fb84` has 1 pod, 0 ready. The rollout is not progressing.
+3. **Pod events:** `kubectl describe pod` → `Exit Code: 1` (the application's own error, not memory; an OOM kill would be 137), readiness `connection refused`, `Back-off restarting failed container`.
+4. **Logs:** `kubectl logs --previous` (logs of the previous, crashed attempt). The last lines only showed the outcome: `gunicorn.errors.HaltServer: 'Worker failed to boot.'`. The root cause was further up in the traceback: `grep -m3 -E 'Improperly|Error'` → `ImproperlyConfigured: DJANGO_SECRET_KEY ayarlanmamış (DEBUG kapalıyken zorunlu)` ("not set (required when DEBUG is off)").
+5. **The change:** the last commit, `e4aec48`, adds `DJANGO_SECRET_KEY` with an empty value to the Deployment.
 
-## Kök neden
-Deployment manifestinde `env:` altında `DJANGO_SECRET_KEY: ""` tanımlandı (tatbikat için bilerek). `env:`, `envFrom:` ile Secret'tan gelen aynı adlı değeri ezer. Gerçek hayattaki karşılıkları: değişken adında yazım hatası, yanlış Secret anahtarı, ortamlar arası kopyalanan eksik yapılandırma.
+## Root cause
+`DJANGO_SECRET_KEY: ""` was defined under `env:` in the Deployment manifest (on purpose, for the drill). `env:` overrides the value of the same name coming from the Secret via `envFrom:`. Real-world equivalents: a typo in a variable name, a wrong Secret key, incomplete configuration copied between environments.
 
-`migrate` Job'ı bu hatayı yakalamadı: Job aynı image'ı ama Deployment'tan bağımsız bir ortam tanımını kullanıyor; hatalı satır yalnızca Deployment'taydı. Sync hook'u, yalnızca Job'ın kendisi başarısız olursa yeni sürümü durdurur.
+The `migrate` Job did not catch the error: it uses the same image but an environment definition independent of the Deployment, and the faulty line was only in the Deployment. The sync hook stops a new version only if the Job itself fails.
 
-## Çözüm ve doğrulama
-- `git revert --no-edit HEAD` → `d2b8fe4`, push. Hatalı commit silinmedi; geri alınması da geçmişte ayrı bir kayıt olarak duruyor.
-- Argo CD yeni commit'i uyguladı; pod şablonu eski ReplicaSet'inkiyle birebir aynı olduğu için Kubernetes **yeni pod açmadı**: hatalı ReplicaSet 0'a indirildi, eski ReplicaSet zaten 2/2 hazırdı.
-- `rollout status` başarılı, Argo CD `Synced` / `Healthy`, izleme kaydında yine 200 dışında cevap yok, alarmlar RESOLVED.
+## Resolution and verification
+- `git revert --no-edit HEAD` → `d2b8fe4`, push. The bad commit was not deleted; its rollback is a separate entry in the history.
+- Argo CD applied the new commit. Since the pod template was identical to the old ReplicaSet's, Kubernetes **did not start a new pod**: the bad ReplicaSet was scaled to 0, and the old ReplicaSet was already 2/2 ready.
+- `rollout status` succeeded, Argo CD `Synced` / `Healthy`, still no non-200 responses in the monitoring log, alerts RESOLVED.
 
-## Ne iyi çalıştı
-- **Fail-fast:** Uygulama eksik gizli anahtarla açılmayı reddetti. Hata yayınlama anında, yüksek sesle ortaya çıktı; yanlış ayarla sessizce çalışıp müşteri işleminin ortasında patlamadı.
-- **Readiness + `maxUnavailable: 0`:** Hazır olmayan pod'a trafik gitmedi, eski pod'lar silinmedi. **`maxSurge: 1`** hatalı sürümden en fazla bir pod açılmasını sağladı.
-- **`git revert` ile geri alma:** Kubernetes eski ReplicaSet'leri sakladığı için geri dönüş yeni pod gerektirmedi.
-- **Alarm yönlendirmesi:** kube-prometheus-stack'in hazır kuralları (`TargetDown`, `KubePodNotReady`, `KubePodCrashLooping`, `KubeDeploymentRolloutStuck`) `namespace=minicuzdan` etiketiyle Telegram'a ulaştı. Aynı anda ateşlenen minikube kontrol düzlemi alarmları (`etcdMembersDown`, `KubeSchedulerInstanceUnreachable` vb.) yönlendirme kuralına uymadığı için gruba düşmedi.
-- **Ölçülmüş iddia:** "Kesinti olmadı" sonucu, olaydan önce başlatılan ve kendisi doğrulanan bir izleme kaydına dayanıyor.
+## What went well
+- **Fail-fast:** the application refused to start without its secret key. The error surfaced loudly at release time, instead of the app running silently with a wrong setting and failing in the middle of a customer transaction.
+- **Readiness + `maxUnavailable: 0`:** no traffic went to the pod that was not ready, and the old pods were not removed. **`maxSurge: 1`** limited the bad version to at most one pod.
+- **Rollback with `git revert`:** Kubernetes keeps old ReplicaSets, so going back did not require a new pod.
+- **Alert routing:** kube-prometheus-stack's built-in rules (`TargetDown`, `KubePodNotReady`, `KubePodCrashLooping`, `KubeDeploymentRolloutStuck`) reached Telegram with the `namespace=minicuzdan` label. The minikube control plane alerts firing at the same time (`etcdMembersDown`, `KubeSchedulerInstanceUnreachable`, etc.) did not match the routing rule and did not reach the group.
+- **A measured claim:** "there was no outage" is based on monitoring that was started before the incident and verified itself.
 
-## Öğrenilenler / beklenmeyenler
-1. **`Synced`, "çalışıyor" demek değil.** Argo CD git'teki hatalı tanımı sadakatle uyguladı; sağlık durumu ayrı bir eksen. GitOps yanlış bir commit'i de yayınlar, kalite kapısı başka bir yerde olmalı.
-2. **Hatalı sürüm 11 dakika bildirimsiz kaldı.** Kullanıcı etkilenmediği için kimseyi uyandırmak gerekmiyordu (`warning` doğru seviye), ama deploy'u yapan kişi bunu hemen öğrenmeliydi. Rollout'un takıldığını doğrudan söyleyen alarm ~26 dk sonra geldi (10 dk `progressDeadlineSeconds` + 15 dk `for`).
-3. **Log'un sonu sonucu, başı sebebi gösterir.** `--tail` ile gelen satırlar gunicorn'un "worker açılamadı" mesajıydı; asıl hata traceback'in yukarısındaydı.
-4. **Asenkron adımlarda "komut döndü" ≠ "iş bitti".** Refresh annotation'ı hemen döner; hemen ardından çalışan `rollout status` Deployment'ın eski halini gördü ve "deadline aşıldı" diyerek çıktı. Doğru yöntem, Argo CD'nin uyguladığı commit'in (`status.sync.revision`) değişmesini beklemek.
-5. **İzleme aracını önce doğrula.** İzleme döngüsü ilk denemede yanlış terminalde (sunucu VM'inde) başlatıldı; `minikube` bulunamadığı için her satır `000` yazdı. Sağlıklı sistemde yeşil görmeden bir izlemeye güvenilmez.
-6. **Hazır kuralların etiketleri gürültülü.** `KubePodCrashLooping` bildirimi metriği toplayan aracın (`kube-state-metrics`) pod ve IP etiketlerini taşıyor; 001'de kendi kurallarımızda düzelttiğimiz sorunun aynısı.
+## Lessons / surprises
+1. **`Synced` does not mean "working".** Argo CD faithfully applied the bad definition from git; health is a separate dimension. GitOps also ships a wrong commit, so the quality gate has to be somewhere else.
+2. **The bad release went unreported for 11 minutes.** Users were not affected, so there was no need to wake anyone up (`warning` is the right severity), but the person deploying should have known immediately. The alert that directly says the rollout is stuck arrived after ~26 min (10 min `progressDeadlineSeconds` + 15 min `for`).
+3. **The end of a log shows the outcome, the beginning shows the cause.** The lines from `--tail` were gunicorn's "worker failed to boot" message; the actual error was higher up in the traceback.
+4. **For asynchronous steps, "the command returned" ≠ "the work is done".** The refresh annotation returns immediately; a `rollout status` run right after it saw the Deployment's old state and exited with "deadline exceeded". The correct approach is to wait until the commit Argo CD has applied (`status.sync.revision`) changes.
+5. **Verify the monitoring tool first.** On the first attempt the monitoring loop was started in the wrong terminal (on the server VM); `minikube` was not found, so every line said `000`. Monitoring cannot be trusted until it has shown green on a healthy system.
+6. **The built-in rules carry noisy labels.** The `KubePodCrashLooping` notification carries the pod and IP labels of the component that collects the metric (`kube-state-metrics`); the same problem that was fixed in our own rules in 001.
 
-## Önlemler (yapılacaklar)
-- [ ] Argo CD Notifications: sync sonrası `Degraded` olduğunda Telegram'a anında bildirim (deploy yapan kişi dakikalar içinde haberdar olsun).
-- [ ] `progressDeadlineSeconds` değerini uygulamanın gerçek açılış süresine göre düşürmek (ör. 120 sn); takılan rollout daha erken görünür.
-- [ ] Deploy sonrası duman testi: yeni sürümün `/health` ve temel bir isteğe cevap verdiğini doğrulayan Argo CD `PostSync` hook'u.
-- [ ] Otomatik geri alma: Argo Rollouts ile kademeli yayınlama (canary) ve metrik analizine bağlı otomatik rollback.
-- [ ] minikube'de erişilemeyen kontrol düzlemi bileşenlerinin (etcd, scheduler, controller-manager) izlenmesini kube-prometheus-stack ayarlarında kapatmak; sürekli ateşlenen alarm, gerçek alarmları gizler.
+## Follow-ups
+- [ ] Argo CD Notifications: an immediate Telegram notification when an app is `Degraded` after a sync (so the person deploying knows within minutes).
+- [ ] Lower `progressDeadlineSeconds` to match the application's real startup time (e.g. 120 s), so a stuck rollout shows up earlier.
+- [ ] Post-deploy smoke test: an Argo CD `PostSync` hook that checks the new version answers `/health` and a basic request.
+- [ ] Automatic rollback: progressive delivery (canary) with Argo Rollouts and automatic rollback based on metric analysis.
+- [ ] Disable monitoring of the minikube control plane components that cannot be reached (etcd, scheduler, controller-manager) in the kube-prometheus-stack settings; an alert that fires all the time hides the real ones.

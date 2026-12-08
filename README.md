@@ -1,166 +1,170 @@
 # minicuzdan
 
-Hesap açma, bakiye sorgulama ve para transferi sunan bir cüzdan API'si ile bu servisi çalıştıran altyapı. Proje; container'laştırma, Linux sunucuya dağıtım, yapılandırma yönetimi, AWS S3'e yedekleme, CI, Kubernetes, izleme ve olay yönetimini uçtan uca kapsayan kişisel bir laboratuvar çalışmasıdır.
+**English** | [Türkçe](README.tr.md)
 
-![Grafana paneli](docs/img/grafana-normal.png)
+A wallet API for opening accounts, checking balances and transferring money, together with the infrastructure that runs it. The project is a personal lab that covers containerization, deployment to a Linux server, configuration management, backups to AWS S3, CI, Kubernetes, monitoring and incident management end to end.
 
-## Kapsam
+*minicüzdan* is Turkish for "mini wallet". Some identifiers in the code and screenshots (alert names, log messages) are in Turkish; translations are given where they matter.
 
-### Uygulama
-Django REST Framework ve PostgreSQL ile geliştirilmiş bir API. Transferler tek bir transaction içinde gerçekleşir; eşzamanlı isteklerde tutarlılık `select_for_update` ile satır kilitleme yoluyla sağlanır ve kilitler sabit sırayla alındığı için deadlock oluşmaz. Tutarlar `Decimal` olarak tutulur, negatif bakiye veritabanı kısıtıyla engellenir. Rollback senaryosu dahil 10 test bulunur.
+![Grafana dashboard](docs/img/grafana-normal.png)
+
+## Scope
+
+### Application
+An API built with Django REST Framework and PostgreSQL. Each transfer runs in a single database transaction. Under concurrent requests, consistency is enforced with row locks (`select_for_update`), and because the locks are always taken in a fixed order, transfers cannot deadlock. Amounts are stored as `Decimal`, and a database constraint rejects negative balances. There are 10 tests, including a rollback scenario.
 
 ### Container
-Multi-stage Dockerfile ile son image yalnızca çalışma zamanı bağımlılıklarını içerir. Uygulama root olmayan bir kullanıcıyla çalışır ve kod dizinine yazamaz. Yapılandırma ve gizli bilgiler ortam değişkenlerinden okunur (12-factor); gizli anahtar tanımlı değilse uygulama başlamaz.
+A multi-stage Dockerfile keeps only runtime dependencies in the final image. The application runs as a non-root user and cannot write to its own code directory. Configuration and secrets are read from environment variables (12-factor); the application refuses to start if the secret key is not set.
 
-### Sunucu
-Hyper-V üzerinde Ubuntu Server 24.04, ayrı bir NAT ağında sabit IP ile çalışır. SSH yalnızca anahtar ile erişilebilir, parola ve root girişi kapalıdır; ufw yalnızca 22 ve 443 portlarına izin verir. Servis, sudo yetkisi olmayan `deploy` kullanıcısıyla systemd altında çalışır ve önünde TLS sonlandıran nginx bulunur. Sunucu image derlemez; CI'ın test edip `ghcr.io`'ya yayınladığı image'ı commit sha etiketiyle çeker. Sunucudaki image digest'i registry'deki ile karşılaştırılarak aynı olduğu doğrulanmıştır.
+### Server
+Ubuntu Server 24.04 on Hyper-V, with a static IP on a dedicated NAT network. SSH accepts keys only; password and root login are disabled, and ufw allows only ports 22 and 443. The service runs under systemd as a `deploy` user without sudo rights, behind nginx terminating TLS. The server does not build images: it pulls the image that CI tested and published to `ghcr.io`, tagged with the commit sha. The image digest on the server was checked against the registry and matches.
 
-### Yapılandırma yönetimi (Ansible)
-Ubuntu Server 24.04 ve Rocky Linux 9 sunucuları tek bir Ansible playbook'uyla yönetilir. `baseline` rolü her sunucuya yetkili SSH anahtarlarını, parola ve root girişini kapatan sshd ayarını, güvenlik duvarını, UTC saat dilimini ve otomatik güvenlik güncellemelerini uygular. Dağıtım farkları (ufw / firewalld, unattended-upgrades / dnf-automatic, paket ve servis adları) `ansible_os_family` ile ayrılır. sshd ve Docker ayar dosyaları diske yazılmadan önce `sshd -t` ve `dockerd --validate` ile doğrulanır.
+### Configuration management (Ansible)
+An Ubuntu Server 24.04 and a Rocky Linux 9 server are managed by a single Ansible playbook. The `baseline` role applies authorized SSH keys, an sshd configuration that disables password and root login, the firewall, the UTC timezone and automatic security updates. Distribution differences (ufw / firewalld, unattended-upgrades / dnf-automatic, package and service names) are handled through `ansible_os_family`. sshd and Docker configuration files are validated with `sshd -t` and `dockerd --validate` before they are written to disk.
 
-Her değişiklik önce `--check --diff` ile kuru çalıştırılır; ikinci çalıştırmada iki sunucuda da `changed=0` alınarak playbook'un idempotent olduğu doğrulanmıştır. Docker'ı yeniden başlatmak uygulamada kesinti demek olduğu için `daemon.json` değiştiğinde playbook yalnızca uyarır; yeniden başlatma açık bir izinle (`-e docker_restart_allowed=true`) bakım penceresine bırakılır.
+Every change is dry-run first with `--check --diff`. A second run reported `changed=0` on both servers, which confirms the playbook is idempotent. Restarting Docker means application downtime, so when `daemon.json` changes the playbook only warns; the restart needs an explicit opt-in (`-e docker_restart_allowed=true`) and is left to a maintenance window.
 
-### Yedekleme
-Veritabanı her gece systemd timer ile `pg_dump` alınarak yedeklenir. Yedek önce geçici dosyaya yazılır, `pg_restore --list` ile doğrulanır ve ardından atomik olarak yeniden adlandırılır; böylece yarım kalan bir dosya geçerli yedek gibi görünmez. 7 günden eski yedekler silinir. Yedekler ayrı bir veritabanına geri yüklenerek test edilmiştir.
+### Backups
+The database is backed up every night with `pg_dump`, triggered by a systemd timer. The dump is written to a temporary file, verified with `pg_restore --list` and then renamed atomically, so a half-written file can never pass for a valid backup. Backups older than 7 days are deleted. Backups have been tested by restoring them into a separate database.
 
-Doğrulanan yedek aynı iş içinde AWS S3'e (eu-north-1) kopyalanır; sunucunun diski kaybedilse de yedek sunucu dışında kalır. Sunucudaki IAM kullanıcısının tek yetkisi bucket'ın `postgres/` önekine dosya yazmaktır: yedekleri listeleyemez, okuyamaz, silemez. Sunucu ele geçirilse bile eski yedekler sızdırılamaz ve fidye yazılımının ilk hedefi olan yedek silme mümkün olmaz. Bu sınırlar negatif testlerle doğrulanmıştır (listeleme, okuma, silme ve HTTP üzerinden yükleme reddedilir). Saklama süresini sunucu değil S3 yönetir: lifecycle kuralı yedekleri 30 gün sonra siler, versioning sayesinde üzerine yazılan ya da silinen bir dosya 7 gün daha geri alınabilir. Bucket herkese kapalıdır, diskte şifrelenir ve HTTPS dışındaki istekleri reddeder. Bucket ve IAM kuralları `aws/` klasöründe tutulur.
+In the same job, the verified backup is copied to AWS S3 (eu-north-1), so it survives the loss of the server's disk. The server's IAM user has a single permission: writing objects under the bucket's `postgres/` prefix. It cannot list, read or delete backups. Even if the server is compromised, old backups cannot be exfiltrated, and deleting backups, usually the first move of ransomware, is not possible. These limits were verified with negative tests (listing, reading, deleting and uploading over plain HTTP are all denied). Retention is enforced by S3, not by the server: a lifecycle rule deletes backups after 30 days, and versioning keeps an overwritten or deleted object recoverable for 7 more days. The bucket blocks public access, is encrypted at rest and rejects non-HTTPS requests. The bucket and IAM policies are kept in `aws/`.
 
-Geri yükleme felaket senaryosuna göre denenmiştir: en son yedek, yönetici oturumuyla S3'ten başka bir makineye indirildi, aynı ana sürümdeki geçici bir PostgreSQL'e yüklendi ve bakiyeler sunucudakiyle karşılaştırıldı. Tatbikatın ardından geçici veritabanı ve indirilen dosya silindi.
+Restore was tested against a disaster scenario: the latest backup was downloaded from S3 to a different machine using an admin session, loaded into a temporary PostgreSQL of the same major version, and the balances were compared with the server. The temporary database and the downloaded file were deleted afterwards.
 
-Yedek işi başarısız olursa (hata koduyla çıkış ya da 30 dakikalık zaman aşımı) systemd `OnFailure` ile bir bildirim servisi çalışır ve Kubernetes alarmlarının gittiği Telegram grubuna sunucu adını, sonucu ve o çalıştırmanın son log satırlarını gönderir. Bildirim servisi şablon bir unit'tir (`minicuzdan-notify@.service`); başka bir servise tek satırla bağlanabilir. Bot token'ı ortam değişkeni olarak verilmez: dosya root'a aittir, systemd onu `LoadCredential` ile yalnızca bu servisin görebildiği bir klasöre koyar ve token `ps` çıktısında görünmesin diye curl'e komut satırı yerine stdin'den verilir. Zincir, S3 bucket adını geçici bir drop-in ile bozan bir tatbikatla doğrulandı: yerel yedek alındı, S3 yüklemesi `NoSuchBucket` ile başarısız oldu ve bildirim iki saniye içinde geldi. Yerel yedeğin varlığı alarmı susturmaz; sunucu dışında kopyası olmayan bir yedek eksik sayılır.
+If the backup job fails (non-zero exit or the 30-minute timeout), systemd `OnFailure` starts a notification service. It sends the server name, the result and the last log lines of that run to the Telegram group that also receives the Kubernetes alerts. The notifier is a template unit (`minicuzdan-notify@.service`) and can be attached to any other service with one line. The bot token is not passed as an environment variable: the file is owned by root, systemd exposes it through `LoadCredential` in a directory only this service can see, and the token is fed to curl on stdin rather than on the command line, so it never appears in `ps` output. The chain was verified with a drill that broke the S3 bucket name using a temporary drop-in: the local backup was taken, the S3 upload failed with `NoSuchBucket`, and the notification arrived within two seconds. A successful local backup does not silence the alert; a backup without an off-server copy counts as incomplete.
 
-![Yedek başarısızlığı bildirimi](docs/img/telegram-backup-failed.png)
+![Backup failure notification](docs/img/telegram-backup-failed.png)
 
 ### CI
-Her push'ta GitHub Actions testleri gerçek bir PostgreSQL servisine karşı çalıştırır ve `manage.py check --deploy` ile güvenlik ayarlarını denetler. Testler geçerse image üretilir ve commit sha etiketiyle `ghcr.io`'ya yayınlanır. Paket yazma yetkisi yalnızca image job'una verilmiştir.
+On every push, GitHub Actions runs the tests against a real PostgreSQL service and audits the security settings with `manage.py check --deploy`. If the tests pass, an image is built and published to `ghcr.io`, tagged with the commit sha. Only the image job has permission to write packages.
 
 ### CD (GitOps)
-Kubernetes'teki uygulama Argo CD ile yönetilir. Argo CD, GitHub'daki `k8s/` klasörünü izler ve cluster'ı ona eşitler: sürüm yayınlamak image etiketini değiştiren bir commit, geri almak `git revert`'tür. Cluster'da elle yapılan değişiklikler (ör. `kubectl scale`) birkaç saniye içinde git'teki hale döndürülür. Migration bir sync hook'u olarak her senkronizasyonda veritabanından sonra, uygulamadan önce çalışır; başarısız olursa yeni sürüm yayınlanmaz. Yayınlama, geri alma ve kendiliğinden düzeltme ayrı ayrı denenmiştir; rolling update sırasında hazır pod sayısı 2'nin altına düşmemiştir.
+The application on Kubernetes is managed by Argo CD. Argo CD watches the `k8s/` folder on GitHub and keeps the cluster in sync with it: releasing a version is a commit that changes the image tag, and rolling back is a `git revert`. Manual changes in the cluster (e.g. `kubectl scale`) are reverted to the state in git within seconds. The migration runs as a sync hook on every sync, after the database and before the application; if it fails, the new version is not rolled out. Release, rollback and self-healing were each tested; during rolling updates the number of ready pods never dropped below 2.
 
-Uygulamanın yanında iki Application daha vardır: izleme manifestleri (ServiceMonitor, alarm kuralları, Telegram yönlendirmesi, Grafana paneli) ve cert-manager'ın iç CA zinciri. Bir alarm eşiğini değiştirmek de böylece bir commit'tir. CA zincirinde otomatik silme (`prune`) bilerek kapalıdır: git'ten kaldırılan bir issuer silinmez, `OutOfSync` olarak görünür ve karar insana bırakılır.
+Two more Applications run next to the app: the monitoring manifests (ServiceMonitor, alert rules, Telegram routing, Grafana dashboard) and cert-manager's internal CA chain. Changing an alert threshold is therefore also a commit. Automatic deletion (`prune`) is deliberately disabled for the CA chain: an issuer removed from git is not deleted but shown as `OutOfSync`, and the decision is left to a human.
 
-![Argo CD: minicuzdan uygulama ağacı](docs/img/argocd-app-tree.png)
-*Argo CD, `main` dalındaki commit'e (7087ddf) göre `Synced` ve `Healthy`. Ağaçta git'ten gelen kaynaklar ve Kubernetes'in onlardan ürettikleri (ReplicaSet, pod, PVC) görünür; çapa simgeli `migrate` Job'ı sync hook'udur. Eski ReplicaSet'ler `kubectl rollout undo` için saklanır.*
+![Argo CD: minicuzdan application tree](docs/img/argocd-app-tree.png)
+*Argo CD reports `Synced` and `Healthy` against the commit on `main` (7087ddf). The tree shows the resources from git and the objects Kubernetes created from them (ReplicaSets, pods, PVC); the `migrate` Job with the anchor icon is the sync hook. Old ReplicaSets are kept for `kubectl rollout undo`.*
 
 ### Kubernetes
-Uygulama minikube üzerinde 2 replika olarak, CPU ve bellek limitleriyle çalışır. Readiness probe `/health` üzerinden veritabanı erişimini, liveness probe ise yalnızca sürecin ayakta olduğunu kontrol eder. PostgreSQL kalıcı diskli bir StatefulSet, migration ayrı bir Job olarak çalışır; yapılandırma ConfigMap ve Secret ile, dış erişim Ingress ile sağlanır. Rolling update ve `kubectl rollout undo` ile geri alma test edilmiştir.
+The application runs on minikube with 2 replicas and CPU and memory limits. The readiness probe checks database access through `/health`; the liveness probe only checks that the process is alive. PostgreSQL runs as a StatefulSet with a persistent volume and migrations run as a separate Job; configuration comes from a ConfigMap and a Secret, and external access goes through an Ingress. Rolling updates and rollback with `kubectl rollout undo` were tested.
 
-Ingress yalnızca HTTPS sunar; HTTP istekleri 308 ile yönlendirilir. Sertifikayı cert-manager, cluster içindeki kendi kök CA'sıyla imzalar. Uygulama sertifikası 90 gün geçerlidir ve bitişine 30 gün kala kendiliğinden yenilenir. İstemciler `-k` kullanmadan, yalnızca kök sertifikaya güvenerek doğrulama yapar.
+The Ingress serves HTTPS only; HTTP requests are redirected with a 308. cert-manager signs the certificate with the cluster's own root CA. The application certificate is valid for 90 days and renews itself 30 days before expiry. Clients verify it by trusting only the root certificate, without `-k`.
 
-Sertifikalar iki alarmla izlenir: bitişe 14 gün kalması (yenileme iki haftadır başarısız demektir) ve sertifikanın hazır olmaması. Alarm zinciri, eşiği 100 güne çeken geçici bir test kuralıyla Telegram'a kadar doğrulandı; test kuralı ardından silindi.
+Certificates are covered by two alerts: 14 days left until expiry (which means renewal has been failing for two weeks) and the certificate not being ready. The alert chain was verified all the way to Telegram with a temporary test rule that raised the threshold to 100 days; the test rule was removed afterwards.
 
-![Sertifika alarmı testi](docs/img/telegram-cert-test.png)
+![Certificate alert test](docs/img/telegram-cert-test.png)
 
-### İzleme
-Uygulama istek sayısı, gecikme histogramı ve transfer sonuçlarına ait Prometheus metrikleri üretir; gunicorn'un çoklu worker yapısında metrikler birleştirilir. Prometheus ve Grafana kube-prometheus-stack (Helm) ile kurulur. Alarmlar Alertmanager üzerinden bir Telegram ekip grubuna gönderilir; sorun düzeldiğinde ayrıca çözüldü bildirimi gelir. ServiceMonitor, alarm kuralları, bildirim yönlendirmesi ve Grafana paneli repoda kod olarak tutulur; bot token'ı yalnızca Kubernetes Secret'ta bulunur.
+### Monitoring
+The application exposes Prometheus metrics for request counts, a latency histogram and transfer outcomes; metrics from gunicorn's multiple workers are aggregated. Prometheus and Grafana are installed with kube-prometheus-stack (Helm). Alerts are sent through Alertmanager to a Telegram team group, with a separate resolved notification when the problem clears. The ServiceMonitor, alert rules, notification routing and Grafana dashboard are kept in the repository as code; the bot token exists only in a Kubernetes Secret.
 
-## Mimari
+## Architecture
 
 ```
                     ┌──────────── GitHub ────────────┐
    git push ──────► │ Actions: test (Postgres) ─► build ─► ghcr.io/veyselbalck/minicuzdan:sha-xxxxxxx
-                    └────────────────────────────────┘                         │ image çekilir
-        k8s/*.yaml (git) ◄── izler ── Argo CD ── eşitler ──┐                     ▼
+                    └────────────────────────────────┘                         │ image pull
+        k8s/*.yaml (git) ◄── watches ── Argo CD ── syncs ──┐                   ▼
  Kubernetes (minikube)                                     ▼
    Ingress (nginx, :443 TLS) ─► Service app ─► Deployment app ×2 ─► Service db ─► StatefulSet db-0 ─► PVC 1Gi
-                                          ▲ :9100/metrics (yalnızca cluster içi)
-                     Prometheus ──────────┘ ─► Grafana paneli
-                         │ alarm kuralları
+                                          ▲ :9100/metrics (cluster-internal only)
+                     Prometheus ──────────┘ ─► Grafana dashboard
+                         │ alert rules
                          ▼
-                     Alertmanager ─► Telegram (ekip grubu: FIRING / RESOLVED)
+                     Alertmanager ─► Telegram (team group: FIRING / RESOLVED)
 
- Sunucu (Hyper-V VM, 192.168.50.10)
+ Server (Hyper-V VM, 192.168.50.10)
    ufw 22/443 ─► nginx :443 TLS ─► app (gunicorn) ─► postgres (volume)   ← systemd: minicuzdan.service
-                                                    └─ pg_dump her gece ← systemd: minicuzdan-backup.timer
-                                                         │ yerel kopya 7 gün
-                                                         ▼ HTTPS, yalnızca s3:PutObject
-                                                    AWS S3 (eu-north-1): versioning, lifecycle 30 gün
+                                                    └─ nightly pg_dump   ← systemd: minicuzdan-backup.timer
+                                                         │ local copy kept 7 days
+                                                         ▼ HTTPS, s3:PutObject only
+                                                    AWS S3 (eu-north-1): versioning, lifecycle 30 days
 
  Ansible (WSL) ── SSH ──► Ubuntu VM (192.168.50.10) + Rocky Linux VM (192.168.50.11)
-                          baseline: sshd, ufw | firewalld, otomatik güvenlik güncellemeleri, UTC
-                          docker_host (yalnızca Ubuntu VM): daemon.json adres havuzu
+                          baseline: sshd, ufw | firewalld, automatic security updates, UTC
+                          docker_host (Ubuntu VM only): daemon.json address pools
 ```
 
-## Arıza tatbikatı: veritabanı kesintisi
+## Failure drill: database outage
 
-Veritabanı planlı olarak durduruldu. Readiness kontrolü başarısız olan pod'lar yeniden başlatılmadan trafikten çıkarıldı ve alarm yaklaşık bir dakika içinde tetiklendi. Veritabanı geri açıldığında servis veri kaybı olmadan normale döndü.
+The database was stopped on purpose. Pods that failed their readiness check were taken out of rotation without being restarted, and the alert fired in about a minute. When the database came back, the service recovered with no data loss.
 
-Zaman çizelgesi, kök neden ve önlemler: [`docs/incidents/001-db-down.md`](docs/incidents/001-db-down.md)
+Timeline, root cause and follow-ups: [`docs/incidents/001-db-down.md`](docs/incidents/001-db-down.md)
 
-### Grafana: kesinti sırasında panel
-Hazır pod sayısı 0'a düştü, 5xx oranı yükseldi ve transfer trafiği kesildi. Pod bellek kullanımı sabit kaldı; pod'lar yeniden başlatılmadı.
+### Grafana: dashboard during the outage
+Ready pods dropped to 0, the 5xx rate rose and transfer traffic stopped. Pod memory stayed flat; the pods were not restarted.
 
-![Kesinti sırasında Grafana paneli](docs/img/grafana-db-down.png)
+![Grafana dashboard during the outage](docs/img/grafana-db-down.png)
 
-### Prometheus: alarm durumu
-- **`MinicuzdanHazirPodYok` — FIRING (kırmızı):** Hazır app pod'u 1 dakikadan uzun süre kalmadığı için tetiklendi.
-- **`MinicuzdanYuksek5xx` — PENDING (sarı):** 5xx oranı %5 eşiğini aştı; alarma dönüşmeden önce 5 dakikalık bekleme süresi doluyordu.
+### Prometheus: alert state
+- **`MinicuzdanHazirPodYok` ("no ready pod"), FIRING (red):** fired because no app pod had been ready for more than 1 minute.
+- **`MinicuzdanYuksek5xx` ("high 5xx rate"), PENDING (yellow):** the 5xx rate crossed the 5% threshold; the 5-minute pending period was running before it would fire.
 
-![Prometheus alarm durumu](docs/img/prometheus-alert-firing.png)
+![Prometheus alert state](docs/img/prometheus-alert-firing.png)
 
-### Toparlanma: kesintinin tamamı
-Veritabanı 02:27'de durduruldu, 02:37'de yeniden başlatıldı (saatler UTC+3; olay raporunda UTC). Hazır pod sayısı 2 → 0 → 2 seyretti, `/health` yanıtları 503'ten tekrar 200'e döndü ve 5xx oranı %0'a indi. App pod'larının bellek serisi kesintisizdir, yani pod'lar yeniden başlatılmadı; `db-0` serisindeki boşluk veritabanının kapalı kaldığı süreyi gösterir. Kesinti sonrasında bakiyeler kontrol edildi, veri kaybı yoktu.
+### Recovery: the whole outage
+The database was stopped at 02:27 and started again at 02:37 (times in UTC+3; the incident report uses UTC). Ready pods went 2 → 0 → 2, `/health` responses went from 503 back to 200, and the 5xx rate returned to 0%. The memory series of the app pods is continuous, so the pods were not restarted; the gap in the `db-0` series shows how long the database was down. Balances were checked after the outage and no data was lost.
 
-![Toparlanma sonrası Grafana paneli](docs/img/grafana-recovery.png)
+![Grafana dashboard after recovery](docs/img/grafana-recovery.png)
 
-### Bildirim: Alertmanager → Telegram
-Tatbikat Alertmanager kurulduktan sonra iki kez tekrarlandı.
+### Notification: Alertmanager → Telegram
+The drill was repeated twice after Alertmanager was set up.
 
-**Birinci tekrar** iki sorunu ortaya çıkardı:
-- Bildirimde metriği toplayan aracın etiketleri (`pod=kps-kube-state-metrics-…`, `instance=10.244.0.4:8080`) yer alıyordu. Bu bilgi nöbetçiyi arızalı servis yerine izleme bileşenine yönlendirebilirdi.
-- 5xx alarmı, veritabanı düzeldikten yaklaşık iki dakika sonra tetiklendi. Hataların tamamı kubelet'in `/health` readiness kontrollerinden geliyordu, kullanıcı trafiği yoktu. 5 dakikalık `rate` penceresi kesinti bittikten sonra da hataları içermeye devam ettiği için alarm geç çaldı.
+**The first run** revealed two problems:
+- The notification carried the labels of the component that collects the metric (`pod=kps-kube-state-metrics-…`, `instance=10.244.0.4:8080`). This could send the on-call engineer to the monitoring stack instead of the failing service.
+- The 5xx alert fired about two minutes after the database had recovered. All the errors came from kubelet's `/health` readiness checks; there was no user traffic. The 5-minute `rate` window still contained those errors after the outage ended, so the alert fired late.
 
-Kurallar buna göre düzeltildi: hazır pod alarmı yalnızca `namespace` ve `deployment` etiketlerini taşıyor, 5xx oranı ise `/health` dışındaki isteklerden hesaplanıyor; sağlık durumu zaten hazır pod alarmının kapsamında.
+The rules were fixed: the ready-pod alert now carries only the `namespace` and `deployment` labels, and the 5xx rate is computed from requests other than `/health`. Health is already covered by the ready-pod alert.
 
-**İkinci tekrar** düzeltmeyi doğruladı. Veritabanı 15:53'te durduruldu, bildirim 15:54'te geldi; 15:55'te açıldı, çözüldü bildirimi 15:59'da geldi. 5xx alarmı tetiklenmedi.
+**The second run** confirmed the fix. The database was stopped at 15:53 and the notification arrived at 15:54; it was started again at 15:55 and the resolved notification arrived at 15:59. The 5xx alert did not fire.
 
-| Tetiklendi | Çözüldü |
+| Firing | Resolved |
 |---|---|
-| ![Telegram FIRING bildirimi](docs/img/telegram-firing.png) | ![Telegram RESOLVED bildirimi](docs/img/telegram-resolved.png) |
+| ![Telegram FIRING notification](docs/img/telegram-firing.png) | ![Telegram RESOLVED notification](docs/img/telegram-resolved.png) |
 
-Çözüldü bildiriminde iki kayıt görünür: üstteki, kural düzeltilmeden önce oluşan alarmın eski etiketleri; alttaki ise yeni ve sade hali. Alertmanager alarmları etiket kümesiyle tanımlar, bu yüzden etiketlerin değişmesi yeni bir alarm kimliği oluşturdu. Çözüldü bildiriminin gecikmesi `groupInterval: 5m` ayarından gelir; bu ayar, kısa aralıklarla gidip gelen bir arızada nöbetçinin onlarca mesaj almasını önler.
+The resolved notification shows two entries: the upper one carries the old labels of the alert raised before the rule was fixed, the lower one is the new, clean version. Alertmanager identifies an alert by its label set, so changing the labels created a new alert identity. The delay of the resolved notification comes from `groupInterval: 5m`; this setting keeps the on-call engineer from receiving dozens of messages when a fault keeps flapping.
 
-## Arıza tatbikatı: hatalı deploy
+## Failure drill: bad deploy
 
-Uygulamanın gizli anahtarını boş veren bir Deployment değişikliği git'e push edildi ve Argo CD tarafından yayınlandı. Yeni pod tasarlandığı gibi açılmayı reddetti (`ImproperlyConfigured`) ve `CrashLoopBackOff` döngüsüne girdi. Readiness kontrolünü geçemediği ve `maxUnavailable: 0` olduğu için eski iki pod silinmedi; rollout yarıda kaldı, Argo CD uygulamayı `Synced` ama `Degraded` gösterdi. Olay boyunca saniyede bir atılan 1855 kullanıcı isteğinin tamamı `200` döndü. Kök neden `kubectl logs --previous` ile bulundu, `git revert` ile geri alındı; Kubernetes eski ReplicaSet'i sakladığı için geri dönüşte yeni pod açılmadı.
+A Deployment change that set the application's secret key to an empty value was pushed to git and rolled out by Argo CD. The new pod refused to start, as designed (`ImproperlyConfigured`), and went into `CrashLoopBackOff`. Because it never passed its readiness check and `maxUnavailable` was `0`, the two old pods were not removed; the rollout stalled halfway, and Argo CD showed the application as `Synced` but `Degraded`. All 1855 user requests, sent once per second during the incident, returned `200`. The root cause was found with `kubectl logs --previous` and reverted with `git revert`; since Kubernetes had kept the old ReplicaSet, no new pod was started on the way back.
 
-Tatbikat bir eksiği de gösterdi: kullanıcı etkilenmediği halde hatalı sürüm 11 dakika boyunca kimseye bildirilmedi, rollout'un takıldığını söyleyen alarm ~26 dakika sonra geldi. Deploy sonrası anında bildirim ve duman testi yapılacaklar listesinde.
+The drill also exposed a gap: users were not affected, but nobody was told about the bad release for 11 minutes, and the alert saying the rollout was stuck arrived after ~26 minutes. An immediate post-deploy notification and a smoke test are on the to-do list.
 
-Zaman çizelgesi, teşhis adımları ve önlemler: [`docs/incidents/002-bad-deploy.md`](docs/incidents/002-bad-deploy.md)
+Timeline, diagnosis and follow-ups: [`docs/incidents/002-bad-deploy.md`](docs/incidents/002-bad-deploy.md)
 
-## Tasarım kararları
+## Design decisions
 
-- **Liveness veritabanından bağımsız.** Veritabanı kesintisinde pod'lar yeniden başlatma döngüsüne girmez; readiness pod'u yalnızca trafikten çıkarır. Tatbikatta pod'lar hiç yeniden başlamadı (RESTARTS 0).
-- **Migration ayrı bir iş olarak çalışır** (Compose'ta servis, Kubernetes'te Job). Replikalar aynı anda şema değiştirmeye çalışmaz.
-- **Image etiketi `latest` değil, commit sha.** Çalışan sürüm izlenebilir ve geri alınabilir.
-- **Metrik etiketlerinde URL değil URL kalıbı** (`accounts/<int:pk>`). Her hesap için ayrı zaman serisi oluşmasının (yüksek kardinalite) önüne geçer.
-- **Migration'ın sırası sync dalgalarıyla belirlenir.** Veritabanı (dalga 0) → migration Job'ı (dalga 1) → uygulama (dalga 2); her dalga bir öncekinin sağlıklı olmasını bekler. Böylece yeni şema yeni koddan önce hazır olur. `PreSync` hook'u bilerek kullanılmadı: boş bir cluster'da veritabanı oluşmadan çalışır ve kurulum takılırdı.
-- **Elle yapılan değişiklikler geri alınır (self-heal).** Acil bir ölçeklendirme de git üzerinden yapılır; gerçek çözüm, replika sayısını HPA'ya bırakıp Argo CD'ye bu alanı yok saydırmaktır (projede HPA yok).
-- **Image bir kez derlenir (build once, deploy many).** Sunucu ve Kubernetes aynı CI image'ını çalıştırır. Sunucuda sürüm değiştirmek ve geri almak aynı işlemdir: `.env` içindeki `APP_IMAGE_TAG` değiştirilir, `docker compose pull app migrate && docker compose up -d` çalıştırılır. Etiket tanımlı değilse Compose başlamaz.
-- **Docker'ın yayınladığı portlar ufw'yi atlar** (iptables DNAT). Bu nedenle sunucuda yalnızca 443 yayınlanır, veritabanı portu açılmaz.
-- **Docker'ın iç ağları çakışmayan bir aralıkta.** Varsayılan `172.17–172.18.0.0/16` aralıkları kurumsal ağlar ve VPN'lerle sıkça çakışır; sunucuda `bip` ve `default-address-pools` `10.199.0.0/24` ve `10.200.0.0/16` olarak ayarlıdır.
-- **Sunucular UTC'de çalışır.** Farklı sunucuların logları aynı saatle karşılaştırılabilir; yerel saat yalnızca gösterimde (Grafana) kullanılır.
-- **Güvenlik duvarında yalnızca gerekli servisler.** Rocky Linux'un varsayılan olarak izin verdiği `cockpit` ve `dhcpv6-client` kapatılır; kullanılmayan servis kurulmaz, kurulu olsa bile güvenlik duvarına güvenilmez (savunma derinliği).
-- **Kubernetes'te iç CA, kısa ömürlü sertifika.** Kök sertifika 5 yıl, uygulama sertifikası 90 gün geçerli. Bir uygulama anahtarı sızarsa etkisi kısa sürer; sık yenileme ise ancak otomasyonla sürdürülebilir. `.local` alan adı internette doğrulanamadığı için Let's Encrypt kullanılamaz. Kurumsal bir ortamda kök anahtar cluster'da tutulmaz, Vault veya HSM'de saklanır ve cluster'a yalnızca bir ara CA verilir.
-- **Yedeği yazan kimlik okuyamaz (görevler ayrılığı).** Sunucu yalnızca yükler; geri yükleme nadir ve kritik bir iş olduğu için insan kararıyla, ayrı ve daha yetkili bir kimlikle yapılır.
-- **Sırlar ortam değişkeninde değil.** Sunucudaki bildirim servisi Telegram token'ını systemd credential olarak alır; ortam değişkenleri alt süreçlere aktarılır ve `/proc` üzerinden okunabilir. Yedek işinin süre sınırı da bilerek konuldu: `oneshot` servislerde varsayılan sınır yoktur ve asılı kalan bir yedek, alarm üretmeden sonsuza kadar "çalışıyor" görünür.
-- **Yönetim için kalıcı erişim anahtarı yok.** Yönetici işlemleri `aws login` ile alınan, kendiliğinden yenilenen geçici kimlikle yapılır. Tek kalıcı anahtar sunucudaki yükleme kullanıcısınındır; oluşturulurken ekrana basılmadan SSH üzerinden doğrudan sunucuya aktarıldı ve yalnızca `deploy` kullanıcısının okuyabileceği bir dosyada durur.
-- **Metrikler ayrı portta (9100).** Uygulama portunda (8000) `/metrics` 404 döner; nginx ve Ingress yalnızca 8000'e yönlendirdiği için metrikler dışarıdan görünmez, Prometheus pod'a doğrudan bağlanır. Bir test bu davranışı korur.
+- **Liveness does not depend on the database.** During a database outage the pods do not enter a restart loop; readiness only takes them out of rotation. In the drill the pods never restarted (RESTARTS 0).
+- **Migrations run as a separate job** (a service in Compose, a Job in Kubernetes). Replicas never try to change the schema at the same time.
+- **The image tag is the commit sha, not `latest`.** The running version is traceable and can be rolled back.
+- **Metric labels use the URL pattern, not the URL** (`accounts/<int:pk>`). This avoids one time series per account (high cardinality).
+- **Migration order is enforced with sync waves.** Database (wave 0) → migration Job (wave 1) → application (wave 2); each wave waits until the previous one is healthy, so the new schema is in place before the new code. A `PreSync` hook was deliberately not used: on an empty cluster it would run before the database exists and the installation would hang.
+- **Manual changes are reverted (self-heal).** Even an emergency scale-out goes through git; the proper solution is to let an HPA own the replica count and have Argo CD ignore that field (the project has no HPA).
+- **Build once, deploy many.** The server and Kubernetes run the same CI image. On the server, releasing and rolling back are the same operation: change `APP_IMAGE_TAG` in `.env`, then run `docker compose pull app migrate && docker compose up -d`. Compose refuses to start if the tag is not set.
+- **Ports published by Docker bypass ufw** (iptables DNAT). That is why the server publishes only 443 and never exposes the database port.
+- **Docker's internal networks use a non-conflicting range.** The default `172.17–172.18.0.0/16` ranges often clash with corporate networks and VPNs; on the server, `bip` and `default-address-pools` are set to `10.199.0.0/24` and `10.200.0.0/16`.
+- **Servers run in UTC.** Logs from different servers can be compared on the same clock; local time is used only for display (Grafana).
+- **Only required services in the firewall.** `cockpit` and `dhcpv6-client`, which Rocky Linux allows by default, are closed. Unused services are not installed, and the firewall still blocks them in case they ever are (defense in depth).
+- **Internal CA and short-lived certificates in Kubernetes.** The root certificate is valid for 5 years, the application certificate for 90 days. If an application key leaks, the exposure is short; frequent renewal is only sustainable with automation. A `.local` domain cannot be validated on the internet, so Let's Encrypt is not an option. In a corporate environment the root key would not live in the cluster: it would be kept in Vault or an HSM, and the cluster would only hold an intermediate CA.
+- **The identity that writes backups cannot read them (separation of duties).** The server only uploads. Restoring is a rare and critical operation, so it is a human decision made with a separate, more privileged identity.
+- **Secrets are not kept in environment variables.** The server's notifier receives the Telegram token as a systemd credential; environment variables are inherited by child processes and can be read through `/proc`. The backup job's time limit is also deliberate: `oneshot` services have no timeout by default, and a hung backup would look "running" forever without raising an alert.
+- **No long-lived access keys for administration.** Admin work uses short-lived, auto-refreshing credentials from `aws login`. The only long-lived key belongs to the server's upload user. It was transferred to the server over SSH at creation time without being printed to the screen, and it sits in a file readable only by the `deploy` user.
+- **Metrics on a separate port (9100).** `/metrics` returns 404 on the application port (8000). nginx and the Ingress forward only to 8000, so metrics are not reachable from outside; Prometheus connects to the pod directly. A test guards this behavior.
 
 ## API
 
-| Yöntem | Yol | Açıklama |
+| Method | Path | Description |
 |---|---|---|
-| `POST` | `/accounts` | Hesap açar: `{"owner": "Ayse", "balance": "500.00"}` |
-| `GET` | `/accounts/<id>` | Hesap ve bakiye |
-| `POST` | `/transfers` | Transfer: `{"from_account": 1, "to_account": 2, "amount": "120.00"}`. Yetersiz bakiyede 400. |
-| `GET` | `/health` | Veritabanı kontrolü. Ulaşılamazsa 503. |
-| `GET` | `/metrics` | Prometheus metrikleri. Yalnızca 9100 portunda; uygulama portunda 404. |
+| `POST` | `/accounts` | Opens an account: `{"owner": "Ayse", "balance": "500.00"}` |
+| `GET` | `/accounts/<id>` | Account and balance |
+| `POST` | `/transfers` | Transfer: `{"from_account": 1, "to_account": 2, "amount": "120.00"}`. Returns 400 on insufficient balance. |
+| `GET` | `/health` | Database check. Returns 503 if the database is unreachable. |
+| `GET` | `/metrics` | Prometheus metrics. Only on port 9100; 404 on the application port. |
 
-## Çalıştırma
+## Running
 
 <details>
-<summary>Testler (SQLite)</summary>
+<summary>Tests (SQLite)</summary>
 
 ```bash
 python -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
@@ -172,17 +176,17 @@ DJANGO_DEBUG=1 python manage.py test
 <summary>Docker Compose (http://localhost:8080)</summary>
 
 ```bash
-cp .env.example .env    # "degistir-beni" değerlerini doldurun
+cp .env.example .env    # fill in the "degistir-beni" ("change me") values
 docker compose up -d --build
 curl -sS http://localhost:8080/health
 ```
 </details>
 
 <details>
-<summary>Sunucuda sürüm güncelleme / geri alma</summary>
+<summary>Releasing / rolling back on the server</summary>
 
 ```bash
-# deploy kullanıcısı, /opt/minicuzdan (git checkout)
+# as the deploy user, in /opt/minicuzdan (a git checkout)
 git pull
 sed -i 's/^APP_IMAGE_TAG=.*/APP_IMAGE_TAG=sha-xxxxxxx/' .env
 docker compose pull app migrate && docker compose up -d
@@ -191,42 +195,41 @@ curl -k https://minicuzdan.local/health
 </details>
 
 <details>
-<summary>Off-site yedek (AWS S3)</summary>
+<summary>Off-site backup (AWS S3)</summary>
 
 ```bash
-# Yönetici makinesi, geçici kimlik: aws login
+# On the admin machine, with short-lived credentials: aws login
 BUCKET=minicuzdan-backup-xxxxxx
 aws s3api create-bucket --bucket "$BUCKET" --region eu-north-1 --create-bucket-configuration LocationConstraint=eu-north-1
 aws s3api put-bucket-versioning --bucket "$BUCKET" --versioning-configuration Status=Enabled
 aws s3api put-bucket-lifecycle-configuration --bucket "$BUCKET" --lifecycle-configuration file://aws/s3-lifecycle.json
 aws s3api put-bucket-policy --bucket "$BUCKET" --policy "$(sed "s/__BUCKET__/$BUCKET/g" aws/s3-bucket-policy.json)"
 aws iam create-user --user-name minicuzdan-backup-uploader
+# policy name "s3-sadece-yukle" = "s3 upload only"
 aws iam put-user-policy --user-name minicuzdan-backup-uploader --policy-name s3-sadece-yukle \
   --policy-document "$(sed "s/__BUCKET__/$BUCKET/g" aws/iam-backup-uploader-policy.json)"
-# Anahtar ekrana basılmadan sunucuya; orada /home/deploy/.aws/credentials (600) olarak yerleştirilir
+# The key goes straight to the server without being printed; there it becomes /home/deploy/.aws/credentials (600)
 aws iam create-access-key --user-name minicuzdan-backup-uploader \
-  --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text | ssh <sunucu> '...'
-# Sunucuda: .env içine S3_BUCKET=$BUCKET, ardından
+  --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text | ssh <server> '...'
+# On the server: add S3_BUCKET=$BUCKET to .env, then
 sudo systemctl start minicuzdan-backup.service && journalctl -u minicuzdan-backup.service -n 5
 ```
 </details>
 
 <details>
-<summary>Yedek başarısızlığı bildirimi (Telegram)</summary>
+<summary>Backup failure notification (Telegram)</summary>
 
 ```bash
-# Sunucuda, root olarak. Token root'a ait ve 600; chat_id ayrı dosyada (repoda değil)
+# On the server, as root. The token file is owned by root with mode 600; chat_id is in a separate file (not in the repo)
 install -d -m 755 /etc/minicuzdan
-install -m 600 -o root -g root <token-dosyası> /etc/minicuzdan/telegram-token
-echo 'TELEGRAM_CHAT_ID=<grup-id>' > /etc/minicuzdan/notify.env
+install -m 600 -o root -g root <token-file> /etc/minicuzdan/telegram-token
+echo 'TELEGRAM_CHAT_ID=<group-id>' > /etc/minicuzdan/notify.env
 install -m 644 deploy/minicuzdan-notify@.service deploy/minicuzdan-backup.service /etc/systemd/system/
 systemctl daemon-reload
 
-# Tatbikat: geçici (/run, yeniden başlatmada silinir) drop-in ile S3 adını boz, bildirimi bekle, geri al
+# Drill: break the S3 name with a temporary drop-in (/run is cleared on reboot), wait for the notification, revert
 mkdir -p /run/systemd/system/minicuzdan-backup.service.d
-printf '[Service]
-Environment=S3_BUCKET=olmayan-bucket
-' > /run/systemd/system/minicuzdan-backup.service.d/tatbikat.conf
+printf '[Service]\nEnvironment=S3_BUCKET=nonexistent-bucket\n' > /run/systemd/system/minicuzdan-backup.service.d/drill.conf
 systemctl daemon-reload && systemctl start minicuzdan-backup.service
 journalctl -u 'minicuzdan-notify@*' -n 5
 rm -r /run/systemd/system/minicuzdan-backup.service.d && systemctl daemon-reload
@@ -234,14 +237,14 @@ rm -r /run/systemd/system/minicuzdan-backup.service.d && systemctl daemon-reload
 </details>
 
 <details>
-<summary>Sunucu yapılandırması (Ansible)</summary>
+<summary>Server configuration (Ansible)</summary>
 
 ```bash
 cd ansible
-# Ansible'a ayrılmış anahtar; passphrase oturum başında bir kez sorulur
+# Dedicated Ansible key; the passphrase is asked once per session
 eval "$(ssh-agent -s)" && ssh-add ~/.ssh/ansible_ed25519
 ansible servers -m ping
-ansible-playbook site.yml --check --diff -K    # kuru çalıştırma: ne değişeceğini gösterir
+ansible-playbook site.yml --check --diff -K    # dry run: shows what would change
 ansible-playbook site.yml --diff -K
 ```
 </details>
@@ -250,11 +253,11 @@ ansible-playbook site.yml --diff -K
 <summary>Kubernetes (minikube)</summary>
 
 ```bash
-# 5,5 GB: kube-prometheus-stack + cert-manager + Argo CD birlikte 4 GB'a sığmıyor
+# 5.5 GB: kube-prometheus-stack + cert-manager + Argo CD do not fit into 4 GB together
 minikube start --driver=docker --cpus=2 --memory=5632
 minikube addons enable ingress
 kubectl apply -f k8s/00-namespace.yaml
-# Gizli bilgiler git'te değil; Argo CD bu Secret'a dokunmaz:
+# Secrets are not in git; Argo CD does not touch this Secret:
 kubectl -n minicuzdan create secret generic minicuzdan-secrets \
   --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 24)" \
   --from-literal=DJANGO_SECRET_KEY="$(openssl rand -base64 48)"
@@ -262,7 +265,7 @@ kubectl -n minicuzdan create secret generic minicuzdan-secrets \
 </details>
 
 <details>
-<summary>cert-manager ve iç CA</summary>
+<summary>cert-manager and the internal CA</summary>
 
 ```bash
 helm repo add jetstack https://charts.jetstack.io
@@ -272,76 +275,75 @@ helm upgrade --install cert-manager jetstack/cert-manager --version v1.21.3 \
 </details>
 
 <details>
-<summary>Argo CD ve uygulama</summary>
+<summary>Argo CD and the application</summary>
 
 ```bash
 helm repo add argo https://argoproj.github.io/argo-helm
 helm upgrade --install argocd argo/argo-cd --version 10.20.4 \
   -n argocd --create-namespace -f k8s/argocd/values.yaml --wait
-# Bundan sonra manifestleri Argo CD uygular: iç CA zinciri ve k8s/*.yaml (db → migrate → app, Ingress)
+# From here on Argo CD applies the manifests: the internal CA chain and k8s/*.yaml (db → migrate → app, Ingress)
 kubectl apply -f k8s/argocd/app-cert-manager-issuers.yaml -f k8s/argocd/app-minicuzdan.yaml
 kubectl -n argocd wait --for=jsonpath='{.status.health.status}'=Healthy application/minicuzdan --timeout=300s
 kubectl -n minicuzdan wait --for=condition=Ready certificate/minicuzdan-tls --timeout=60s
-sleep 10   # ingress-nginx'in yeni Secret'ı yüklemesi birkaç saniye sürer
-# İstemcinin güveneceği kök sertifika (yalnızca açık kısmı):
+sleep 10   # ingress-nginx needs a few seconds to load the new Secret
+# The root certificate clients will trust (public part only):
 kubectl -n cert-manager get secret minicuzdan-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > ~/minicuzdan-ca.crt
 curl -sS --resolve minicuzdan.k8s.local:443:$(minikube ip) --cacert ~/minicuzdan-ca.crt \
   https://minicuzdan.k8s.local/health
 ```
 
-Yeni sürüm: `k8s/30-migrate-job.yaml` ve `k8s/40-app.yaml` içindeki image etiketi değiştirilip push edilir. Geri alma: `git revert`. Argo CD git'i yaklaşık 3 dakikada bir kontrol eder; hemen kontrol ettirmek için:
+New version: change the image tag in `k8s/30-migrate-job.yaml` and `k8s/40-app.yaml` and push. Rollback: `git revert`. Argo CD polls git about every 3 minutes; to trigger a check immediately:
 `kubectl -n argocd annotate application minicuzdan argocd.argoproj.io/refresh=normal --overwrite`
 </details>
 
 <details>
-<summary>İzleme (Prometheus + Grafana)</summary>
+<summary>Monitoring (Prometheus + Grafana)</summary>
 
 ```bash
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm upgrade --install kps prometheus-community/kube-prometheus-stack \
   -n monitoring --create-namespace -f k8s/monitoring/values.yaml --wait
-# Telegram bot token'ı (BotFather'dan alınır) repoda tutulmaz:
+# The Telegram bot token (from BotFather) is not kept in the repo:
 kubectl -n minicuzdan create secret generic telegram-bot --from-literal=token="$TELEGRAM_BOT_TOKEN"
-# ServiceMonitor, alarm kuralları, Telegram yönlendirmesi ve panel Argo CD ile (values.yaml hariç):
+# ServiceMonitor, alert rules, Telegram routing and the dashboard via Argo CD (except values.yaml):
 kubectl apply -f k8s/argocd/app-monitoring.yaml
 kubectl -n monitoring port-forward svc/kps-grafana 3000:80    # http://localhost:3000
 ```
 </details>
 
-## Karşılaşılan sorunlar ve çözümleri
+## Problems and solutions
 
-| Sorun | Teşhis | Çözüm |
+| Problem | Diagnosis | Solution |
 |---|---|---|
-| ufw'de kapalı olan 443 portuna dışarıdan erişilebiliyordu. | `iptables -t nat -L DOCKER` çıktısında Docker'ın DNAT kuralları ufw'den önce işletiliyordu. | Yalnızca gerekli port yayınlandı, veritabanı portu hiç yayınlanmadı. |
-| Hyper-V VM'inin IP adresi her yeniden başlatmada değişiyordu. | Default Switch'in DHCP ile adres dağıttığı tespit edildi. | Internal switch + NAT kuruldu, VM'e netplan ile sabit IP verildi. |
-| `reboot` sonrası VM donmuş görünüyordu, SSH şifreden sonra kopuyordu. | Heartbeat ve `uptime` ile VM'in donmadığı, kapanma sürecinin yarıda kaldığı görüldü. | Kontrollü yeniden başlatma, checkpoint alındı; sonraki reboot'lar sorunsuz. |
-| Container'da gunicorn root olmayan kullanıcıyla başlamıyordu. | gunicorn'un ev dizininde kontrol soketi oluşturmak istediği görüldü. | Kullanıcı ev diziniyle oluşturuldu; kod dizini yine salt okunur kaldı. |
-| İlk CI çalışması başarısız oldu. | `check --deploy` kullanılmayan bir e-posta ayarı için `mail.E001` hatası verdi. | Gereksiz ayar kaldırıldı, pipeline yeşile döndü. |
-| Kubernetes'e `apply` sırasında `etcdserver: request timed out` hatası alındı. | Cluster yeni açılmıştı; Service'in yine de güncellendiği `kubectl get svc` ile görüldü. Zaman aşımı, işlemin olmadığı anlamına gelmiyordu. | `apply` idempotent olduğu için tekrar çalıştırıldı, `unchanged` sonucuyla doğrulandı. |
-| DB geri açıldıktan hemen sonra istekler hâlâ 503 dönüyordu. | Pod hazır olsa da Ingress endpoint listesinin güncellenmesinin birkaç saniye sürdüğü görüldü. | Toparlanma, readiness geçişi ve trafik dönüşü ayrı ayrı doğrulanarak raporlandı. |
-| Alertmanager kurulurken 5xx alarmının bildirime dönüşmeyeceği fark edildi. | Kuraldaki düz `sum()` bütün etiketleri siliyordu. `namespace` etiketi olmayan bir alarm, Alertmanager'ın namespace eşleşmesine uymaz ve kimseye gönderilmez. | `sum by (namespace)` ile etiket korundu; ilk tatbikatta 5xx alarmı Telegram'a ulaştı. |
-| cert-manager sertifikayı hazır bildirdikten hemen sonra curl `self-signed certificate` hatası verdi. | `openssl s_client` ile sunulan sertifikaya bakıldı; birkaç saniye sonra issuer `minicuzdan Root CA` idi. ingress-nginx yeni Secret'ı yükleyene kadar kendi varsayılan sertifikasını sunmuştu. | Kod değişikliği gerekmedi; doğrulama adımlarına kısa bir bekleme eklendi. Secret silinip yeniden üretildiğinde seri numarasının değiştiği ve servisin kesintisiz yanıt verdiği görüldü. |
-| Argo CD'ye geçerken migration Job'ının uygulamadan eski bir image'la (`sha-ffb263e`) kaldığı görüldü. | Job elle yönetiliyordu ve değiştirilemez olduğu için image güncellemelerinde atlanmıştı; yeni bir migration Kubernetes'te hiç çalışmayacaktı. | Job aynı image'a alındı ve her sync'te yeniden çalışan bir Argo CD hook'u yapıldı. |
-| Argo CD kurulmadan önce minikube'de `free` 7,8 GB, Kubernetes ise bellek isteklerini %16 gösteriyordu. | `docker stats` ile gerçek sınırın 4 GiB ve kullanımın %89 olduğu görüldü: container içindeki `free` cgroup sınırını değil host'u gösterir. Pod bazında ölçümde Grafana'nın limitsiz 655 MiB kullandığı bulundu. | minikube container'ının sınırı `docker update` ile 5,5 GiB'a çıkarıldı; Argo CD her bileşeni için requests/limits ile kuruldu. |
-| 5xx alarmı, kesinti bittikten sonra tetiklendi. | Hataların kubelet'in `/health` kontrollerinden geldiği, 5 dakikalık `rate` penceresinin kesinti sonrasında da hataları içerdiği görüldü. | 5xx oranı `/health` hariç hesaplanıyor; tatbikat tekrarlanarak doğrulandı. |
-| Ansible'ı çalıştıran makineden (WSL) Ubuntu sunucusuna SSH zaman aşımına uğruyordu; aynı ağdaki Rocky sunucusuna ise erişilebiliyordu. | Önce Windows'un iki sanal ağ arasında paket yönlendirmediği (`Forwarding: Disabled`) bulundu ve yalnızca bu iki arayüzde açıldı. Ubuntu'ya erişim yine olmayınca sunucuda `ip route get 172.18.144.1` ile cevapların `eth0` yerine Docker köprüsüne gittiği görüldü: Compose ağı (`172.18.0.0/16`) WSL ağını (`172.18.144.0/20`) kapsıyordu. | Docker'ın adres havuzu `daemon.json` ile `10.200.0.0/16` aralığına alındı, ağlar planlı kısa bir kesintiyle yeniden oluşturuldu. Ayar Ansible şablonuna eklendi; ilk çalıştırmada sunucudaki dosyayla birebir aynı çıktı (`ok`). |
-| Yedek scriptine S3 adımı eklendikten sonra `git diff`'te içerikten başka bir değişiklik daha vardı: `old mode 100755 → new mode 100644`. | Dosya Windows tarafından (WSL dosya sistemi üzerinden) düzenlenmiş, çalıştırma izni düşmüştü. Bu haliyle sunucuya gitseydi systemd scripti çalıştıramayacak (`203/EXEC`) ve gece yedeği alınmayacaktı. | `chmod +x` ile izin geri verildi, `git diff --summary` boş çıktı. Commit öncesi diff okumanın neden gerekli olduğunun somut örneği. |
+| Port 443 was reachable from outside even though it was closed in ufw. | `iptables -t nat -L DOCKER` showed Docker's DNAT rules being evaluated before ufw. | Only the required port is published; the database port is never published. |
+| The Hyper-V VM's IP address changed on every reboot. | The Default Switch hands out addresses over DHCP. | An internal switch with NAT was set up, and the VM got a static IP through netplan. |
+| After a `reboot` the VM looked frozen, and SSH dropped right after the password prompt. | Heartbeat and `uptime` showed the VM was not frozen; the shutdown had stalled halfway. | Controlled restart and a checkpoint; later reboots were clean. |
+| gunicorn would not start in the container as a non-root user. | gunicorn wanted to create a control socket in the user's home directory. | The user is created with a home directory; the code directory is still read-only. |
+| The first CI run failed. | `check --deploy` raised `mail.E001` for an unused e-mail setting. | The unnecessary setting was removed and the pipeline turned green. |
+| `kubectl apply` failed with `etcdserver: request timed out`. | The cluster had just started; `kubectl get svc` showed the Service had been updated anyway. A timeout did not mean the operation had not happened. | Since `apply` is idempotent it was run again and confirmed with `unchanged`. |
+| Requests still returned 503 right after the database came back. | The pod was ready, but updating the Ingress endpoint list took a few seconds. | Recovery, the readiness transition and the return of traffic were verified and reported separately. |
+| While setting up Alertmanager it turned out the 5xx alert would never become a notification. | A plain `sum()` in the rule dropped every label. An alert without a `namespace` label does not match Alertmanager's namespace matcher and is sent to nobody. | `sum by (namespace)` keeps the label; in the first drill the 5xx alert reached Telegram. |
+| Right after cert-manager reported the certificate as ready, curl failed with `self-signed certificate`. | `openssl s_client` showed the served certificate; a few seconds later the issuer was `minicuzdan Root CA`. ingress-nginx had served its own default certificate until it loaded the new Secret. | No code change needed; a short wait was added to the verification steps. Deleting and regenerating the Secret changed the serial number while the service kept responding without interruption. |
+| When moving to Argo CD, the migration Job was found to be on an older image (`sha-ffb263e`) than the application. | The Job was managed by hand and, being immutable, had been skipped during image updates; a new migration would never have run on Kubernetes. | The Job was moved to the same image and turned into an Argo CD hook that runs on every sync. |
+| Before installing Argo CD, `free` inside minikube showed 7.8 GB and Kubernetes showed memory requests at 16%. | `docker stats` showed the real limit was 4 GiB and usage was 89%: `free` inside a container reports the host, not the cgroup limit. Per-pod measurement showed Grafana using 655 MiB without a limit. | The minikube container's limit was raised to 5.5 GiB with `docker update`; Argo CD was installed with requests/limits for every component. |
+| The 5xx alert fired after the outage was over. | The errors came from kubelet's `/health` checks, and the 5-minute `rate` window still contained them after the outage. | The 5xx rate now excludes `/health`; verified by repeating the drill. |
+| SSH from the Ansible control machine (WSL) to the Ubuntu server timed out, while the Rocky server on the same network was reachable. | First, Windows was not forwarding packets between the two virtual networks (`Forwarding: Disabled`); forwarding was enabled on those two interfaces only. Ubuntu was still unreachable, and `ip route get 172.18.144.1` on the server showed replies going to the Docker bridge instead of `eth0`: the Compose network (`172.18.0.0/16`) overlapped the WSL network (`172.18.144.0/20`). | Docker's address pool was moved to `10.200.0.0/16` in `daemon.json`, and the networks were recreated during a short planned outage. The setting was added to the Ansible template; on the first run it matched the file on the server exactly (`ok`). |
+| After adding the S3 step to the backup script, `git diff` showed one more change besides the content: `old mode 100755 → new mode 100644`. | The file had been edited from Windows (through the WSL file system) and lost its execute bit. Deployed like that, systemd could not have run the script (`203/EXEC`) and the nightly backup would not have been taken. | The bit was restored with `chmod +x` and `git diff --summary` came back empty. A concrete example of why diffs are read before committing. |
 
-## Bilinen eksikler
+## Known gaps
 
-- Yeni image etiketini git'e yazmak elle bir commit (CI bunu otomatik yapmıyor). Sunucuda (VM) deploy manuel.
-- Helm ile kurulan araçların kendisi (kube-prometheus-stack, cert-manager, Argo CD) Argo CD'ye bağlı değil; sürüm yükseltmeleri `helm upgrade` ile yapılıyor. Bu araçlar için repodaki manifestler (izleme, iç CA) Argo CD ile yönetiliyor.
-- minikube'ün bellek sınırı (5,5 GiB) %87 dolu; yeni bir bileşen eklemeden önce kapasite artırılmalı.
-- Boş bir cluster'a Argo CD ile sıfırdan kurulum uçtan uca denenmedi.
-- Sunucudaki (VM) sertifika elle üretilmiş self-signed bir sertifika; yenilemesi manuel ve bitiş tarihi izlenmiyor.
-- Tek PostgreSQL instance ve günlük `pg_dump`: kurtarma noktası hedefi (RPO) 24 saat. Production için WAL arşivleme ile zamana göre geri dönüş (PITR) ve replika gerekir. Yeni bir sunucuda baştan geri yükleme süresi (RTO) uçtan uca ölçülmedi.
-- Sunucu (VM) metrik olarak izlenmiyor (CPU, bellek, disk doluluğu).
-- Yedek alarmı olay tabanlıdır: yalnızca başarısız bir çalıştırmada gelir. Sunucu kapalıysa ya da zamanlayıcı hiç tetiklenmezse alarm da gelmez ve düzelme bildirimi yoktur. Son başarılı yedeğin yaşını sunucu dışından kontrol eden bir dead man's switch (ör. her başarılı yedekte bir izleme servisine sinyal, ya da S3'teki son nesnenin yaşını kontrol eden bir alarm) henüz yok.
-- S3 yükleme kullanıcısının erişim anahtarı kalıcı ve rotasyonu elle; Telegram bot token'ı da iki yerde (Kubernetes Secret ve sunucu) duruyor, değiştiğinde ikisi de elle güncellenmeli. Sunucu AWS dışında olduğu için rol kullanılamadı; IAM Roles Anywhere ile sertifikaya dayalı geçici kimlik değerlendirilmedi. Yedekler Object Lock ile değiştirilemez (WORM) hale getirilmedi.
-- Ansible sunucuların taban ayarlarını ve Docker daemon ayarını yönetiyor. Docker ve AWS CLI kurulumu, `deploy` kullanıcısı, uygulama servisi, yedek timer'ı ve bildirim servisi elle kurulmuştu ve henüz playbook'ta değil; boş bir sunucunun baştan sona Ansible ile kurulması denenmedi.
-- Otomatik güvenlik güncellemeleri kernel güncellemesinden sonra sunucuyu yeniden başlatmaz. Yeniden başlatma gerekip gerekmediğinin izlenmesi (`/var/run/reboot-required`, `dnf needs-restarting -r`) ve planlı yeniden başlatma henüz yok.
-- Windows'ta WSL ile sunucu ağı arasındaki yönlendirme ayarı kalıcı hale getirilmedi; Windows yeniden başladıktan sonra tekrar açılması gerekebilir.
+- Writing the new image tag to git is a manual commit (CI does not do it). Deployment on the server (VM) is manual.
+- The Helm-installed tools themselves (kube-prometheus-stack, cert-manager, Argo CD) are not managed by Argo CD; upgrades are done with `helm upgrade`. The repository's manifests for these tools (monitoring, internal CA) are managed by Argo CD.
+- minikube's memory limit (5.5 GiB) is 87% used; capacity must be increased before adding another component.
+- A from-scratch installation of an empty cluster through Argo CD has not been tested end to end.
+- The certificate on the server (VM) is a hand-made self-signed certificate; renewal is manual and its expiry is not monitored.
+- A single PostgreSQL instance with a daily `pg_dump`: the recovery point objective (RPO) is 24 hours. Production would need WAL archiving for point-in-time recovery (PITR) and a replica. The time to restore onto a fresh server (RTO) has not been measured end to end.
+- The server (VM) is not monitored at the metrics level (CPU, memory, disk usage).
+- The backup alert is event-based: it only fires on a failed run. If the server is down or the timer never fires, no alert is sent, and there is no recovery notification. A dead man's switch that checks the age of the last successful backup from outside the server (e.g. a ping to a monitoring service on every successful backup, or an alert on the age of the newest object in S3) does not exist yet.
+- The S3 upload user's access key is long-lived and rotated by hand. The Telegram bot token is stored in two places (a Kubernetes Secret and the server), and both must be updated by hand when it changes. The server is outside AWS, so a role could not be used; certificate-based short-lived credentials through IAM Roles Anywhere were not evaluated. Backups are not made immutable (WORM) with Object Lock.
+- Ansible manages the servers' baseline settings and the Docker daemon configuration. Installing Docker and the AWS CLI, the `deploy` user, the application service, the backup timer and the notification service were set up by hand and are not in the playbook yet; building an empty server end to end with Ansible has not been tested.
+- Automatic security updates do not reboot the server after a kernel update. Tracking whether a reboot is required (`/var/run/reboot-required`, `dnf needs-restarting -r`) and planned reboots are not in place yet.
+- The forwarding setting between WSL and the server network on Windows is not persistent; it may need to be enabled again after Windows restarts.
+- A bad release does not affect users, but the person deploying it is not notified immediately (Argo CD Notifications is disabled); there is no post-deploy smoke test and no automatic rollback.
 
-- Hatalı bir sürüm kullanıcıyı etkilemese de deploy yapan kişiye anında bildirilmiyor (Argo CD Notifications kapalı); deploy sonrası duman testi ve otomatik geri alma yok.
-
-**Yol haritası:** Disk doluluğu tatbikatı, sunucu izleme ve yedek tazeliği kontrolü (dead man's switch), sunucunun baştan sona Ansible ile kurulması ve geri yükleme süresinin (RTO) ölçülmesi.
+**Roadmap:** a disk-full drill, server monitoring and a backup freshness check (dead man's switch), building the server end to end with Ansible and measuring the restore time (RTO).
